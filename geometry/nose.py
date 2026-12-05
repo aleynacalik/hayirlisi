@@ -19,9 +19,9 @@ from .landmarks import yaw_deg
 REPO = Path(__file__).resolve().parents[1]
 NOSE_JSON = REPO / "contract" / "nose_regions.json"
 
-LAMBDA_L = 0.45
-LAMBDA_D = 0.010
-LAMBDA_SIL = 0.95
+LAMBDA_L = 0.40
+LAMBDA_D = 0.012
+LAMBDA_SIL = 1.25
 PX_SCALE = 10.0
 
 # Yan optik profil silüeti varken MediaPipe'ın kemeri düzleştiren burun sırtı ve üst yan duvar noktaları.
@@ -218,25 +218,44 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, sil_masks, ancho
                 t_norm = float(np.clip((vj - v_nas) / max(v_tip - v_nas, 1e-6), 0.0, 1.2))
                 raw_rows.append((e_sub[:, 0], e_sub[:, 1], float(vj), u_init, u_tgt, t_norm))
 
-        if len(raw_rows) >= 4:
-            sil_cams.add(k)
+        if len(raw_rows) >= 8:
             t_arr = np.array([r[5] for r in raw_rows], dtype=np.float64)
+            # Profil kemerini güvenilir ölçebilmek için hem üst köprü hem burun ucu görünmeli
+            if float(t_arr.max() - t_arr.min()) < 0.45:
+                continue
             u_inits = np.array([r[3] for r in raw_rows], dtype=np.float64)
-            du_raw = dir_sign * (np.array([r[4] for r in raw_rows], dtype=np.float64) - u_inits)
-            # 1) 3 noktalı medyan ile tek satırlık aykırı sıçramaları temizle
-            du_med = du_raw.copy()
-            for i in range(1, len(du_raw) - 1):
-                du_med[i] = float(np.median(du_raw[i - 1 : i + 2]))
-            # 2) Gerçek anatomik burun profili gibi pürüzsüz 3. derece eğriye oturt (dalga/basamak sıfır!)
+            u_tgts = np.array([r[4] for r in raw_rows], dtype=np.float64)
+            # 1) 3 noktalı medyan ile tek satırlık kenar sıçramalarını temizle
+            u_med = u_tgts.copy()
+            for i in range(1, len(u_tgts) - 1):
+                u_med[i] = float(np.median(u_tgts[i - 1 : i + 2]))
+
+            # 2) KİRİŞ DÜZELTMESİ (chord-detrending):
+            # Kamera kayması, açı/perspektif sapması veya maskenin birkaç piksel genişlemesi
+            # tüm profili doğrusal kaydırır; başlangıç-bitiş kirişinden sapmayı (gerçek eğrilik)
+            # ölçmek sahte kemer oluşumunu tamamen engeller!
+            t0, t1 = float(t_arr[0]), float(t_arr[-1])
+            frac = (t_arr - t0) / max(t1 - t0, 1e-6)
+            chord_photo = (1.0 - frac) * u_med[0] + frac * u_med[-1]
+            chord_mesh = (1.0 - frac) * u_inits[0] + frac * u_inits[-1]
+            arch_photo = dir_sign * (u_med - chord_photo)
+            arch_mesh = dir_sign * (u_inits - chord_mesh)
+            delta_arch = arch_photo - arch_mesh
+
+            # 3) Pürüzsüz 3. derece anatomik eğriye oturt; gürültülü kenar (RMS > 2.4 px) varsa atla
             deg = min(3, len(t_arr) - 1)
-            poly = np.poly1d(np.polyfit(t_arr, du_med, deg))
+            poly = np.poly1d(np.polyfit(t_arr, delta_arch, deg))
             du_smooth = poly(t_arr)
-            # Burun kökünde (nasion) aniden basamak yapmasın diye yumuşak başlangıç
-            nas_taper = np.clip((t_arr - 0.10) / 0.22, 0.0, 1.0)
-            nas_taper = nas_taper * nas_taper * (3.0 - 2.0 * nas_taper)
-            max_du = max(6.0, 0.0055 * s)
-            du_smooth = np.clip(du_smooth * nas_taper, -max_du, max_du)
-            u_cleans = u_inits + dir_sign * du_smooth
+            fit_rms = float(np.sqrt(np.mean((delta_arch - du_smooth) ** 2)))
+            if fit_rms > max(2.4, 0.0022 * s):
+                continue
+
+            # Kiriş düzeltmesi uçları zaten 0'a çeker; yalnızca hafif uç yumuşatması uygula
+            end_taper = np.sin(np.pi * np.clip(frac, 0.0, 1.0)) ** 0.30
+            max_arch = max(5.0, 0.0045 * s)
+            du_clean = np.clip(du_smooth * end_taper, -max_arch, max_arch)
+            sil_cams.add(k)
+            u_cleans = u_inits + dir_sign * du_clean
             for (ea, eb, vj, _, _, _), u_clean in zip(raw_rows, u_cleans):
                 targets.append((k, ea, eb, vj, dir_sign, float(u_clean)))
     return targets, sil_cams
@@ -283,19 +302,38 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
                              dtype=torch.float32, device=dev)
     LV0 = torch.sparse.mm(Lt, V)[ring_t].detach()
 
-    # Profil derinliğini (kemer, çıkıklık, uç açısı) asıl gören yan görünümlere 2x ağırlık ver
+    # Başlangıç burun izdüşüm hatası çok yüksek olan (bozuk hizalanmış 90° vb.) görünümleri silüetten hariç tut
+    with torch.no_grad():
+        P0_chk = emb.points(V)
+        c0_chk = torch.einsum("kij,pj->kpi", Rs, P0_chk)
+        uv0_chk = torch.stack([s[:, None] * c0_chk[..., 0] + t[:, 0:1], -s[:, None] * c0_chk[..., 1] + t[:, 1:2]], -1)
+        init_nose_err = (uv0_chk - target).norm(dim=-1)[:, nose].mean(dim=1).cpu().numpy()
+
+    # Profil derinliğini (kemer, çıkıklık, uç açısı) asıl gören yan görünümlere 2x ağırlık ver;
+    # kamerası bozuk hizalanmış bir ek açı varsa ağırlığını otomatik düşür.
     yaws_abs = [abs(yaw_deg(c["R"])) for c in result.cams]
-    view_w_np = np.array([2.0 if y >= 20.0 else 1.0 for y in yaws_abs], dtype=np.float32)
+    view_w_np = np.array(
+        [
+            (0.25 if init_nose_err[k] > 8.5 else (2.0 if y >= 20.0 else 1.0))
+            for k, y in enumerate(yaws_abs)
+        ],
+        dtype=np.float32,
+    )
     view_w = torch.as_tensor(view_w_np, device=dev)[:, None]
 
-    # İsteğe bağlı yan profil silüet hedefleri (tam tarama çizgisi kesişimi + RGB kenar destekli)
+    # İsteğe bağlı yan profil silüet hedefleri (kiriş düzeltmeli gerçek kemer eğriliği)
     sil_cam_t = sil_dir_t = sil_tgt_t = sil_vj_t = sil_ea_t = sil_eb_t = sil_pad_t = None
     sil_cams = set()
     n_sil_pts = 0
     if sil_masks and lam_sil > 0:
         src_imgs = images if images is not None else getattr(result, "images", None)
+        good_sil_masks = {
+            c["view"]: sil_masks[c["view"]]
+            for k, c in enumerate(result.cams)
+            if c["view"] in sil_masks and init_nose_err[k] <= 6.5
+        }
         raw_sil, sil_cams = _extract_nose_silhouette_targets(
-            V0, fitter.flame.faces, idx, result.cams, sil_masks, anchors, images=src_imgs
+            V0, fitter.flame.faces, idx, result.cams, good_sil_masks, anchors, images=src_imgs
         )
         n_sil_pts = len(raw_sil)
         if n_sil_pts:
@@ -315,11 +353,11 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
             sil_eb_t = torch.as_tensor(sil_eb_np, device=dev)
             sil_pad_t = torch.as_tensor(sil_pad_np, device=dev)
 
-    # Temiz optik profil silüeti yakalandığında TÜM yan görünümlerde MediaPipe'ın kemeri
-    # düzleştiren sırt + üst yan duvar noktalarını düşük ağırlığa al; ön görünümde genişlik/simetri korunsun.
+    # Temiz optik profil silüeti yakalandığında yan görünümlerde MediaPipe'ın kemeri düzleştiren
+    # sırt noktalarının ağırlığını orta düzeyde azalt; abartıyı önlemek için tamamen kapatma.
     is_bridge = torch.as_tensor([int(m_id) in DORSAL_BRIDGE_MP for m_id in emb.mp_idx], device=dev)
     lm_w = torch.ones((len(views), len(emb.mp_idx)), dtype=torch.float32, device=dev)
-    if n_sil_pts >= 5:
+    if n_sil_pts >= 8:
         for k, y_abs in enumerate(yaws_abs):
             if y_abs >= 20.0:
                 lm_w[k, is_bridge] = 0.30

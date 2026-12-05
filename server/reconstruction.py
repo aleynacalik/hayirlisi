@@ -299,14 +299,21 @@ class Reconstructor:
                 warnings.append("Burun ince ayarı uygulanamadı. İlk yüz modeli kullanıldı.")
 
         started = perf_counter()
+        # Kamerası zayıf hizalanmış isteğe bağlı ek açılar (ör. 90° profil) burun dokusunda çiftleme yapmasın.
+        tex_cams = [
+            c for c in fit.cams
+            if c["view"] in SLOT_NAMES or fit.reproj_px.get(c["view"], {}).get("nose", 0.0) <= 8.0
+        ]
+        if not tex_cams:
+            tex_cams = fit.cams
         masks = {
             c["view"]: finalize_texture_mask(mask_caches[c["view"]], c, fit.verts)
-            for c in fit.cams
+            for c in tex_cams
         }
 
         verts = fit.verts[self.flame_idx]
         texture, visible = blend_textures(
-            verts, self.faces, self.atlas, fit.cams, fit.images, masks, flame_idx=self.flame_idx,
+            verts, self.faces, self.atlas, tex_cams, fit.images, masks, flame_idx=self.flame_idx,
         )
         if not visible.any():
             raise BadPhoto("Fotoğraflar modele yansıtılamadı. Yüzü kadrajın ortasına alıp tekrar deneyin.")

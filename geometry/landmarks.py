@@ -60,13 +60,13 @@ class Detector:
             output_facial_transformation_matrixes=True,
         )
         self._lm = vision.FaceLandmarker.create_from_options(opts)
-        # 80°–90° tam yan profiller için düşük eşikli yedek dedektör (yalnız ana dedektör bulamazsa çalışır)
+        # 75°–88° yan profiller için orta-düşük eşikli yedek dedektör (yalnız ana dedektör bulamazsa çalışır)
         profile_opts = vision.FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(task_path)),
             running_mode=vision.RunningMode.IMAGE,
             num_faces=2,
-            min_face_detection_confidence=0.15,
-            min_face_presence_confidence=0.15,
+            min_face_detection_confidence=0.32,
+            min_face_presence_confidence=0.32,
             output_face_blendshapes=True,
             output_facial_transformation_matrixes=True,
         )
