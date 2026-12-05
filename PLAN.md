@@ -10,9 +10,7 @@ Puan kuralı: test setindeki Kişi 1'in modeli 10 dakikada çıkmazsa takım pua
 | K1 | Geometri: fotoğraf kontrolü, FLAME oturtma, burun ince ayarı | Monster (RTX 3050 Ti), **demo makinesi** | Pro 1 |
 | K2 | Doku, GLB, sunucu, hız | Excalibur (GTX 1650), **yedek demo** | Pro 2 |
 | K3 | Arayüz, burun araçları, karşılaştırma, dışa aktarma | MacBook Air M2 | Pro 3 |
-| K4 | Test, mm doğrulama, README, lisanslar, sunum, kayıt | HP Victus (RX 6500M, CPU testi) | Yok* |
-
-\* K4 metin işleri için boşta kalan bir hesabı kısa süreli kullanabilir.
+| K4 | Test, mm doğrulama, README, lisanslar, sunum, kayıt | HP Victus (RX 6500M, CPU testi) | Pro 4 |
 
 Model: varsayılan Sonnet. Opus yalnızca mimari kararlar ve 30 dakikadan uzun süren hatalar için.
 

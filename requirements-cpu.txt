@@ -1,0 +1,8 @@
+# CPU ortamı (K4, HP Victus). Python 3.11.
+#   py -3.11 -m venv .venv
+#   .venv\Scripts\python -m pip install -r requirements-cpu.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+numpy==2.4.6
+trimesh==5.2.2
+pygltflib==1.16.5
