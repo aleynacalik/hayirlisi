@@ -12,9 +12,11 @@ Durum: **doğrulandı** = resmi sayfadan/paket meta verisinden okundu (5 Aralık
 |---|---|---|---|---|---|
 | MediaPipe (kütüphane) | Yüz noktaları, baş pozu, ifade | 1.3.0 | Apache 2.0 | Serbest | Doğrulandı (GitHub LICENSE, PyPI) |
 | MediaPipe Face Landmarker (`face_landmarker.task`) | Model dosyası (BlazeFace + FaceMesh V2 478 nokta + blendshape) | float16, 3,76 MB | Apache 2.0 (model kartı beyanı) | Kartta kısıt yok | [Model kartı](https://huggingface.co/litert-community/MediaPipe-FaceLandmarker) `license: apache-2.0` diyor ve dosyanın Google'ın resmi dosyasıyla birebir aynı olduğunu belirtiyor. Kartta LICENSE/NOTICE dosyası yok, üç model kartı PDF'inin içeriği okunamadı (kart "her PDF Apache 2.0 der" diyor). Kullanım dışı: tanıma/gözetim, 80°'den fazla dönmüş yüzler. Yüz tanıma yapmıyoruz |
-| MediaPipe kanonik yüz modeli | `mp2flame` eşlemesi | | Belirsiz | ? | Belge sayfalarında lisans yok. Dosya MediaPipe deposunda duruyor (depo lisansı Apache 2.0) ama dosyaya özel bir lisans notu var mı kontrol edilmedi |
-| ⚠ FLAME 2023 **Open** | 3D kafa modeli (şekil/ifade uzayı) | 2023 Open | CC BY 4.0 | İzinli | Doğrulandı ([modellicense](https://flame.is.tue.mpg.de/modellicense.html)). Atıf, lisans bağlantısı ve değişiklik belirtme zorunlu. Pornografik, sahte, karalayıcı veya yanıltıcı içerikte kullanılamaz. Kayıt/giriş gerekir. **Repoya konmaz** (`assets/flame/`). FLAME 2017/2019/2020 ve standart 2023 yalnız ticari olmayan araştırma içindir, **kullanılmaz** |
+| MediaPipe kanonik yüz modeli | Kullanılmıyor (`mp2flame` FLAME embedding'inden üretilir) | | Belirsiz | ? | Belge sayfalarında lisans yok. Dosya MediaPipe deposunda duruyor (depo lisansı Apache 2.0) ama dosyaya özel bir lisans notu var mı kontrol edilmedi. Kullanılmadığı için teslimi etkilemez |
+| ⚠ FLAME 2023 **Open** | 3D kafa modeli (şekil/ifade uzayı) | 2023 Open | CC BY 4.0 | İzinli | Doğrulandı ([modellicense](https://flame.is.tue.mpg.de/modellicense.html)). Atıf, lisans bağlantısı ve değişiklik belirtme zorunlu. Pornografik, sahte, karalayıcı veya yanıltıcı içerikte kullanılamaz. Kayıt/giriş gerekir. Model dosyaları **repoya konmaz** (`assets/flame/`); herkes kendi hesabıyla indirir, repoda yalnız dönüştürme kodu (`geometry/convert_flame.py`) bulunur. Yapılan değişiklik: pkl, içerik değiştirilmeden düz numpy formatına (`flame.npz`) çevrildi. FLAME şablonundan türeyen çıktılar (ör. `template.glb`) atıfla repoda bulunabilir. FLAME 2017/2019/2020 ve standart 2023 yalnız ticari olmayan araştırma içindir, **kullanılmaz** |
 | ⚠ FLAME texture space (UV/doku dosyaları) | UV açma | | **CC BY-NC-SA 4.0** | **Yasak** | Doğrulandı ([texturelicense](https://flame.is.tue.mpg.de/texturelicense.html)). Ticari kullanım yok, türevler aynı lisansla. **Bu yüzden UV için `xatlas` kullanılması önerilir.** Open paketinin UV dosyası içerip içermediği ve lisansı ayrıca doğrulanmalı |
+| ⚠ FLAME masks (`FLAME_masks.pkl`) | Burun/yüz bölgesi köşe maskeleri | | **Belirtilmemiş** | ? | Model lisansı yalnız FLAME modellerini kapsıyor; maskeler listede yok (modellicense, datalicense okundu, 5 Aralık 2026). **Kullanılmaz, repoya girmez.** Burun köşeleri kendi çalışmamızla seçilir |
+| ⚠ FLAME MediaPipe landmark embedding | MediaPipe→FLAME nokta eşlemesi | | **Belirtilmemiş** | ? | Aynı durum: lisans metinlerinde adı geçmiyor. **Kullanılmaz.** Türev dosya (`contract/mp2flame.npz`) repodan çıkarılıp ICP ile kendimiz üretilecek |
 | Three.js | 3D görüntüleme (web) | | MIT | Serbest | Bilinen |
 | FastAPI | Sunucu | | MIT | Serbest | Bilinen |
 | PyTorch | FLAME oturtma (optimizasyon) | 2.15.0 (CPU) | BSD-3-Clause ve ek bileşen lisansları (Apache-2.0, MIT, vb.) | Serbest | Doğrulandı (paket meta verisi) |
@@ -27,3 +29,10 @@ Durum: **doğrulandı** = resmi sayfadan/paket meta verisinden okundu (5 Aralık
 Tabloya eklenecekler: opencv-python, Pillow, Vite.
 
 Ücretli veya kapalı 3D üretim/rekonstrüksiyon API'si kullanılmaz (CLAUDE.md).
+
+## Atıflar
+
+- **FLAME 2023 Open**, Max Planck Institute for Intelligent Systems, [CC BY 4.0](https://flame.is.tue.mpg.de/modellicense.html). Değişiklik: pkl dosyası içerik değiştirilmeden `flame.npz` formatına dönüştürüldü.
+  T. Li, T. Bolkart, M. J. Black, H. Li, J. Romero. *Learning a model of facial shape and expression from 4D scans.* ACM Transactions on Graphics (Proc. SIGGRAPH Asia), 36(6), 194:1-194:17, 2017. https://doi.org/10.1145/3130800.3130813
+- **MediaPipe** ve **MediaPipe Face Landmarker** modeli, Google, [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). `assets/face_landmarker.task` değiştirilmeden kullanılır.
+- Modeller; sahte, yanıltıcı veya karalayıcı içerik üretmek için kullanılmaz. Gönüllü fotoğrafları ve üretilen modeller etkinlik sonrası silinir.
