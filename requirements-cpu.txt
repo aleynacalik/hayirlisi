@@ -1,8 +1,11 @@
-# CPU ortamı (K4, HP Victus). Python 3.11.
-#   py -3.11 -m venv .venv
+# CPU ortamı (K4, HP Victus). Python 3.12.6, repo kokunden:
+#   py -3.12 -m venv .venv
 #   .venv\Scripts\python -m pip install -r requirements-cpu.txt
+#   .venv\Scripts\python -m pip install -r server/requirements.txt
+#   .venv\Scripts\python -m pip install -r requirements.txt     (K1: mediapipe, scipy)
+# server/requirements.txt ve requirements.txt torch içermez; CPU torch bu dosyadan gelir.
+# Not: mediapipe opencv-contrib-python'u da getirir; opencv-python ile aynı sürümde (5.1.0.95) olduğu
+# için çakışma görülmedi. Sorun çıkarsa: pip uninstall opencv-contrib-python opencv-python; pip install opencv-python==5.1.0.95
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.15.0+cpu
-numpy==2.4.6
 trimesh==5.2.2
-pygltflib==1.16.5
