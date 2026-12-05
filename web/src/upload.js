@@ -22,15 +22,15 @@ const REQUIRED_SLOTS = [
 const OPTIONAL_SLOTS = [
   {
     id: 'right90',
-    label: 'Sağ Profil (90°)',
-    hint: 'İsteğe bağlı · kulak ve yan kafa',
+    label: 'Sağ Yan (65–75°)',
+    hint: 'İsteğe bağlı · kulak ve yan kafa (tam 90° değil)',
     icon: '→',
     optional: true,
   },
   {
     id: 'left90',
-    label: 'Sol Profil (90°)',
-    hint: 'İsteğe bağlı · kulak ve yan kafa',
+    label: 'Sol Yan (65–75°)',
+    hint: 'İsteğe bağlı · kulak ve yan kafa (tam 90° değil)',
     icon: '←',
     optional: true,
   },
@@ -143,8 +143,8 @@ const ALLOWED_YAW = {
   front:   [-20, 20],
   right45: [15, 75],
   left45:  [-75, -15],
-  right90: [55, 115],
-  left90:  [-115, -55],
+  right90: [50, 115],
+  left90:  [-115, -50],
 }
 
 function isAngleAcceptable(slotId, data) {
@@ -176,7 +176,7 @@ export function buildUploadScreen(onReady) {
 
   const optHeading = document.createElement('div')
   optHeading.className = 'optional-heading'
-  optHeading.textContent = 'İsteğe bağlı profil (kulak ve yan kafa için)'
+  optHeading.textContent = 'İsteğe bağlı yan açı (65–75°, kulak ve yan kafa için)'
 
   const optRow = document.createElement('div')
   optRow.id = 'optional-slot-row'
@@ -329,8 +329,9 @@ export function buildUploadScreen(onReady) {
       poseWarning.textContent = 'Fotoğraflar kontrol ediliyor…'
       return
     }
-    const wrong = filledSlots.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] === 'wrong')
-    const bad = filledSlots.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] !== 'wrong')
+    // Yalnız zorunlu 3 yuva butonu kilitleyebilir; isteğe bağlı yan kartlar asla kilitlemez.
+    const wrong = REQUIRED_SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] === 'wrong')
+    const bad = REQUIRED_SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] !== 'wrong')
     if (wrong.length || bad.length) {
       btn.classList.remove('ready')
       const parts = []
@@ -344,9 +345,16 @@ export function buildUploadScreen(onReady) {
       return
     }
     btn.classList.add('ready')
-    poseWarning.textContent = filledSlots.some(s => stateMap[s.id] === 'offline')
-      ? 'Sunucu kontrolü yapılamadı, devam edebilirsiniz.'
-      : ''
+    const skippedOpt = OPTIONAL_SLOTS.filter(s => fileMap[s.id] && stateMap[s.id] === 'invalid')
+    if (skippedOpt.length) {
+      poseWarning.textContent =
+        'Atlanacak isteğe bağlı fotoğraf: ' + skippedOpt.map(s => s.label).join(', ') +
+        ' — 3 zorunlu fotoğrafla devam edebilirsiniz.'
+    } else if (filledSlots.some(s => stateMap[s.id] === 'offline')) {
+      poseWarning.textContent = 'Sunucu kontrolü yapılamadı, devam edebilirsiniz.'
+    } else {
+      poseWarning.textContent = ''
+    }
   }
 
   async function checkSlot(slotId, file, warningsEl, seq) {
@@ -381,7 +389,10 @@ export function buildUploadScreen(onReady) {
       }
       serverWarnings.forEach(w => addWarn(warningsEl, w, false))
 
-      if (data.ok && !accepted) {
+      const isOptional = OPTIONAL_SLOTS.some(s => s.id === slotId)
+      if (!data.ok && isOptional) {
+        addWarn(warningsEl, 'Tam 90° algılanmaz; 65–75° deneyin ya da olmadan devam edin', false)
+      } else if (data.ok && !accepted) {
         const extra = data.slot_detected && data.slot_detected !== slotId
           ? `Bu fotoğraf "${labelOf(data.slot_detected)}" gibi görünüyor`
           : `Baş açısı bu alan için çok farklı (${typeof data.yaw === 'number' ? `${data.yaw.toFixed(0)}°` : 'belirsiz'})`
@@ -439,8 +450,11 @@ export function buildUploadScreen(onReady) {
 
     try {
       const fd = new FormData()
-      ALL_SLOTS.forEach(s => {
-        if (fileMap[s.id]) fd.append(s.id, fileMap[s.id])
+      REQUIRED_SLOTS.forEach(s => fd.append(s.id, fileMap[s.id]))
+      OPTIONAL_SLOTS.forEach(s => {
+        if (fileMap[s.id] && stateMap[s.id] !== 'invalid') {
+          fd.append(s.id, fileMap[s.id])
+        }
       })
       stepEl.textContent = 'Model oluşturuluyor…'
 
