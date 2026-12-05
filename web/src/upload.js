@@ -22,14 +22,14 @@ const REQUIRED_SLOTS = [
 const OPTIONAL_SLOTS = [
   {
     id: 'right90',
-    label: 'Sağ Yan (65–75°)',
+    label: 'Sağ Yan (55–75°)',
     hint: 'İsteğe bağlı · kulak ve yan kafa (tam 90° değil)',
     icon: '→',
     optional: true,
   },
   {
     id: 'left90',
-    label: 'Sol Yan (65–75°)',
+    label: 'Sol Yan (55–75°)',
     hint: 'İsteğe bağlı · kulak ve yan kafa (tam 90° değil)',
     icon: '←',
     optional: true,
@@ -143,8 +143,8 @@ const ALLOWED_YAW = {
   front:   [-20, 20],
   right45: [15, 75],
   left45:  [-75, -15],
-  right90: [50, 115],
-  left90:  [-115, -50],
+  right90: [40, 115],
+  left90:  [-115, -40],
 }
 
 function isAngleAcceptable(slotId, data) {
@@ -176,7 +176,7 @@ export function buildUploadScreen(onReady) {
 
   const optHeading = document.createElement('div')
   optHeading.className = 'optional-heading'
-  optHeading.textContent = 'İsteğe bağlı yan açı (65–75°, kulak ve yan kafa için)'
+  optHeading.textContent = 'İsteğe bağlı yan açı (55–75°, kulak ve yan kafa için)'
 
   const optRow = document.createElement('div')
   optRow.id = 'optional-slot-row'
@@ -383,15 +383,22 @@ export function buildUploadScreen(onReady) {
       reasonMap[slotId] = accepted ? null : (data.ok ? 'wrong' : 'noface')
 
       warningsEl.innerHTML = ''
-      const serverWarnings = Array.isArray(data.warnings) ? data.warnings : []
+      const isOptional = OPTIONAL_SLOTS.some(s => s.id === slotId)
+      const rawWarnings = Array.isArray(data.warnings) ? data.warnings : []
+      // İsteğe bağlı yan kartta 40°-65° arası fotoğraf sunucuda "çapraz gibi görünüyor"
+      // uyarısı üretir; kabul edilen yan açıda bu yanıltıcı yuva uyarısını gizle.
+      const serverWarnings = (isOptional && accepted)
+        ? rawWarnings.filter(w => !w.includes('gibi görünüyor') && !w.includes('beklenen pozlardan farklı'))
+        : rawWarnings
+
       if (data.ok && accepted && serverWarnings.length === 0) {
-        addWarn(warningsEl, 'Fotoğraf uygun', true)
+        const deg = typeof data.yaw === 'number' ? ` (${Math.abs(data.yaw).toFixed(0)}°)` : ''
+        addWarn(warningsEl, `Fotoğraf uygun${deg}`, true)
       }
       serverWarnings.forEach(w => addWarn(warningsEl, w, false))
 
-      const isOptional = OPTIONAL_SLOTS.some(s => s.id === slotId)
       if (!data.ok && isOptional) {
-        addWarn(warningsEl, 'Tam 90° algılanmaz; 65–75° deneyin ya da olmadan devam edin', false)
+        addWarn(warningsEl, 'Tam 90° algılanmaz; 55–75° deneyin ya da olmadan devam edin', false)
       } else if (data.ok && !accepted) {
         const extra = data.slot_detected && data.slot_detected !== slotId
           ? `Bu fotoğraf "${labelOf(data.slot_detected)}" gibi görünüyor`
