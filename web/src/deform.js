@@ -75,7 +75,7 @@ export function applyDeformations(base, tools, values, anchors) {
     } else if (tool.type === 'width') {
       for (let j = 0; j < tool.idx.length; j++) {
         const vi = tool.idx[j] * 3
-        const sign = base[vi] >= 0 ? 1 : -1
+        const sign = Math.abs(base[vi]) < 5e-4 ? 0 : (base[vi] > 0 ? 1 : -1)
         out[vi] += sign * (val / 2) * MM * tool.w[j]
       }
 

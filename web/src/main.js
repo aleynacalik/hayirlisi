@@ -127,8 +127,8 @@ const btnCompare = document.getElementById('btn-compare')
 const btnUndo    = document.getElementById('btn-undo')
 const btnNew     = document.getElementById('btn-new')
 
-const COMPARE_MODES  = ['off', 'split', 'curtain']
-const COMPARE_LABELS = { off: '⊟ Karşılaştır', split: '⊟ Yan Yana ✓', curtain: '⊟ Perde ✓' }
+const COMPARE_MODES  = ['off', 'split']
+const COMPARE_LABELS = { off: '⊟ Karşılaştır', split: '⊟ Yan Yana ✓' }
 let compareIdx = 0
 
 btnCompare?.addEventListener('click', () => {

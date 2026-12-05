@@ -1,101 +1,135 @@
-// F8: Yan yana / F9: Perde karşılaştırma
-// Her render döngüsünde renderCompare() çağrılır.
-// Geometriyi iki kez çizer: sol = orijinal, sağ = değiştirilmiş.
+import * as THREE from 'three'
 
-const DIVIDER_STYLE = `
-#divider-line {
-  position: fixed; top: 0; bottom: 0; width: 1px;
-  background: rgba(255,255,255,.2); cursor: ew-resize;
-  display: none; z-index: 60; transform: translateX(-50%);
+const COMPARE_STYLE = `
+#compare-wrap {
+  position: absolute; inset: 0;
+  display: none; gap: 2px; background: #e5e5ea;
 }
-#divider-line::after {
-  content: '⟺'; position: absolute; top: 50%;
-  left: 50%; transform: translate(-50%,-50%);
-  color: rgba(255,255,255,.5); font-size: .85rem; white-space: nowrap;
-  background: #111; padding: 6px 12px; border-radius: 20px;
-  border: 1px solid rgba(255,255,255,.12);
+#compare-wrap.active { display: flex; }
+#compare-panel {
+  flex: 1; position: relative; overflow: hidden; min-width: 0;
 }
-#compare-label-l, #compare-label-r {
-  position: fixed; top: 14px; font-size: .68rem;
-  background: rgba(0,0,0,.7); color: rgba(255,255,255,.4);
-  padding: 4px 14px; border-radius: 20px; display: none; z-index: 60;
-  font-family: system-ui; border: 1px solid rgba(255,255,255,.1);
+#compare-panel canvas { display: block; width: 100% !important; height: 100% !important; }
+.cmp-label {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+  font-size: .68rem; background: rgba(255,255,255,.9); color: #3a3a3c;
+  padding: 4px 14px; border-radius: 20px; z-index: 10;
+  font-family: system-ui; border: 1px solid #e5e5ea;
   letter-spacing: .06em; text-transform: uppercase;
-}
-#compare-label-l { left: 50%; transform: translateX(-100%) translateX(-16px); }
-#compare-label-r { left: 50%; transform: translateX(16px); }
-#split-line {
-  position: fixed; top: 0; bottom: 0; left: 50%; width: 1px;
-  background: rgba(255,255,255,.12); pointer-events: none;
-  display: none; z-index: 55;
+  box-shadow: 0 1px 4px rgba(0,0,0,.08); pointer-events: none;
+  white-space: nowrap;
 }
 `
 
 export class CompareRenderer {
   constructor(renderer, scene, camera) {
-    this.renderer = renderer
-    this.scene    = scene
-    this.camera   = camera
-    this.mode     = 'off'    // 'off' | 'split' | 'curtain'
-    this.dividerX = 0.5      // 0-1 normalized, perde konumu
+    this.renderer  = renderer
+    this.scene     = scene
+    this.camera    = camera
+    this.mode      = 'off'
+    this._leftRenderer = null
 
     this._buildDOM()
-    this._savedPos = null    // karşılaştırma sırasında modified positions saklanır
   }
 
   _buildDOM() {
     const style = document.createElement('style')
-    style.textContent = DIVIDER_STYLE
+    style.textContent = COMPARE_STYLE
     document.head.appendChild(style)
 
-    this._divider = document.createElement('div')
-    this._divider.id = 'divider-line'
-    document.body.appendChild(this._divider)
+    this._wrap = document.getElementById('canvas-wrap')
 
-    this._splitLine = document.createElement('div')
-    this._splitLine.id = 'split-line'
-    document.body.appendChild(this._splitLine)
+    // Compare container — iki panel yan yana
+    this._cmpWrap = document.createElement('div')
+    this._cmpWrap.id = 'compare-wrap'
 
-    this._labelL = document.createElement('div')
-    this._labelL.id = 'compare-label-l'
-    this._labelL.textContent = 'Orijinal'
-    document.body.appendChild(this._labelL)
+    // Sol panel (orijinal) — yeni canvas + renderer
+    this._leftPanel = document.createElement('div')
+    this._leftPanel.id = 'compare-panel'
+    const lblL = document.createElement('div')
+    lblL.className = 'cmp-label'
+    lblL.textContent = 'Orijinal'
+    this._leftCanvas = document.createElement('canvas')
+    this._leftPanel.append(lblL, this._leftCanvas)
 
-    this._labelR = document.createElement('div')
-    this._labelR.id = 'compare-label-r'
-    this._labelR.textContent = 'Düzenlenmiş'
-    document.body.appendChild(this._labelR)
+    // Sağ panel (değiştirilmiş) — ana canvas'ı buraya taşı
+    this._rightPanel = document.createElement('div')
+    this._rightPanel.id = 'compare-panel'
+    const lblR = document.createElement('div')
+    lblR.className = 'cmp-label'
+    lblR.textContent = 'Düzenlenmiş'
+    this._rightPanel.append(lblR)
 
-    // Perde sürükleme
-    let dragging = false
-    this._divider.addEventListener('pointerdown', e => {
-      dragging = true
-      this._divider.setPointerCapture(e.pointerId)
+    this._cmpWrap.append(this._leftPanel, this._rightPanel)
+    this._wrap.appendChild(this._cmpWrap)
+  }
+
+  _ensureLeftRenderer() {
+    if (this._leftRenderer) return
+    this._leftRenderer = new THREE.WebGLRenderer({
+      canvas: this._leftCanvas,
+      antialias: true,
     })
-    this._divider.addEventListener('pointermove', e => {
-      if (!dragging) return
-      this.dividerX = Math.max(0.1, Math.min(0.9, e.clientX / window.innerWidth))
-      this._divider.style.left = `${this.dividerX * 100}%`
-    })
-    this._divider.addEventListener('pointerup', () => { dragging = false })
+    this._leftRenderer.setPixelRatio(window.devicePixelRatio)
+    this._leftRenderer.outputColorSpace = THREE.SRGBColorSpace
+    this._syncLeftSize()
+  }
+
+  _syncLeftSize() {
+    if (!this._leftRenderer) return
+    const w = this._leftPanel.clientWidth
+    const h = this._leftPanel.clientHeight
+    if (w > 0 && h > 0) this._leftRenderer.setSize(w, h, false)
   }
 
   setMode(mode) {
     this.mode = mode
-    const showDivider  = mode === 'curtain'
-    const showSplitLine = mode === 'split'
-    const showLabels   = mode !== 'off'
-    this._divider.style.display   = showDivider   ? 'block' : 'none'
-    this._splitLine.style.display = showSplitLine ? 'block' : 'none'
-    this._labelL.style.display    = showLabels    ? 'block' : 'none'
-    this._labelR.style.display    = showLabels    ? 'block' : 'none'
-    if (showDivider) this._divider.style.left = `${this.dividerX * 100}%`
+
+    if (mode !== 'off') {
+      // Ana canvas'ı sağ panele taşı
+      const mainCanvas = this.renderer.domElement
+      this._rightPanel.appendChild(mainCanvas)
+      this._cmpWrap.classList.add('active')
+      this._ensureLeftRenderer()
+
+      // Sol renderer boyutunu ayarla
+      requestAnimationFrame(() => this._syncLeftSize())
+
+      // Kamera en-boy oranını güncelle (sağ panel yarı genişlikte)
+      const updateAspect = () => {
+        const w = this._rightPanel.clientWidth
+        const h = this._rightPanel.clientHeight
+        if (w > 0 && h > 0) {
+          this.renderer.setSize(w, h, false)
+          this.camera.aspect = w / h
+          this.camera.updateProjectionMatrix()
+          this._syncLeftSize()
+          this._leftRenderer.setSize(w, h, false)
+          this._leftCamera = this.camera.clone()
+          this._leftCamera.aspect = w / h
+          this._leftCamera.updateProjectionMatrix()
+        }
+      }
+      this._ro = new ResizeObserver(updateAspect)
+      this._ro.observe(this._rightPanel)
+      updateAspect()
+    } else {
+      // Ana canvas'ı geri taşı
+      this._cmpWrap.classList.remove('active')
+      this._wrap.insertBefore(this.renderer.domElement, this._cmpWrap)
+      if (this._ro) { this._ro.disconnect(); this._ro = null }
+
+      // Boyutu sıfırla
+      const w = this._wrap.clientWidth
+      const h = this._wrap.clientHeight
+      if (w > 0 && h > 0) {
+        this.renderer.setSize(w, h, false)
+        this.camera.aspect = w / h
+        this.camera.updateProjectionMatrix()
+      }
+    }
   }
 
-  /**
-   * Her animate() frame'inde çağrılır.
-   * activeMesh: { geometry, basePositions, baseNormals }
-   */
   render(activeMesh) {
     if (this.mode === 'off' || !activeMesh) {
       this.renderer.setScissorTest(false)
@@ -103,36 +137,48 @@ export class CompareRenderer {
       return
     }
 
+    if (!this._leftRenderer) {
+      this.renderer.setScissorTest(false)
+      this.renderer.render(this.scene, this.camera)
+      return
+    }
+
     const { geometry, basePositions, baseNormals } = activeMesh
-    const w = window.innerWidth
-    const h = window.innerHeight
-    const splitX = this.mode === 'curtain'
-      ? Math.round(this.dividerX * w)
-      : Math.round(w / 2)
 
     // Mevcut (değiştirilmiş) pozisyonları sakla
-    const modified = new Float32Array(geometry.attributes.position.array)
-    const modifiedNormals = new Float32Array(geometry.attributes.normal.array)
+    const modified        = new Float32Array(geometry.attributes.position.array)
+    const modifiedNormals = geometry.attributes.normal
+      ? new Float32Array(geometry.attributes.normal.array)
+      : null
 
-    this.renderer.setScissorTest(true)
-
-    // Sol: orijinal
+    // Sol: orijinal — pozisyonları geçici olarak sıfırla
     geometry.attributes.position.array.set(basePositions)
     geometry.attributes.position.needsUpdate = true
-    geometry.attributes.normal.array.set(baseNormals)
-    geometry.attributes.normal.needsUpdate = true
-    this.renderer.setViewport(0, 0, w, h)
-    this.renderer.setScissor(0, 0, splitX, h)
-    this.renderer.render(this.scene, this.camera)
+    if (modifiedNormals && baseNormals) {
+      geometry.attributes.normal.array.set(baseNormals)
+      geometry.attributes.normal.needsUpdate = true
+    }
 
-    // Sağ: değiştirilmiş
+    // Kamera matrisini sola kopyala
+    if (!this._leftCamera) {
+      this._leftCamera = this.camera.clone()
+    }
+    this._leftCamera.position.copy(this.camera.position)
+    this._leftCamera.quaternion.copy(this.camera.quaternion)
+    this._leftCamera.aspect = this._leftPanel.clientWidth / (this._leftPanel.clientHeight || 1)
+    this._leftCamera.updateProjectionMatrix()
+
+    this._leftRenderer.render(this.scene, this._leftCamera)
+
+    // Sağ: değiştirilmiş — pozisyonları geri yükle
     geometry.attributes.position.array.set(modified)
     geometry.attributes.position.needsUpdate = true
-    geometry.attributes.normal.array.set(modifiedNormals)
-    geometry.attributes.normal.needsUpdate = true
-    this.renderer.setScissor(splitX, 0, w - splitX, h)
-    this.renderer.render(this.scene, this.camera)
+    if (modifiedNormals && baseNormals) {
+      geometry.attributes.normal.array.set(modifiedNormals)
+      geometry.attributes.normal.needsUpdate = true
+    }
 
     this.renderer.setScissorTest(false)
+    this.renderer.render(this.scene, this.camera)
   }
 }
