@@ -200,22 +200,39 @@ export function buildUploadScreen(onReady) {
       fd.append('image', file)
       fd.append('slot', slotId)
       const res = await fetch('/api/check', { method: 'POST', body: fd })
-      if (!res.ok) return
-      const data = await res.json()
 
+      if (!res.ok) {
+        const msg = await _parseError(res)
+        warningsEl.innerHTML = ''
+        addWarn(warningsEl, msg, false)
+        return
+      }
+
+      const data = await res.json()
       warningsEl.innerHTML = ''
       if (data.ok && data.warnings.length === 0) {
         addWarn(warningsEl, '✓ Fotoğraf uygun', true)
       }
       data.warnings.forEach(w => addWarn(warningsEl, w, false))
 
-      // Yanlış yuvaya konulduysa uyar
       if (data.slot_detected && data.slot_detected !== slotId) {
         addWarn(warningsEl, `Bu fotoğraf "${labelOf(data.slot_detected)}" gibi görünüyor`, false)
       }
     } catch {
       // Sunucu henüz çalışmıyor; sessizce geç
     }
+  }
+
+  async function _parseError(res) {
+    try {
+      const data = await res.json()
+      if (data?.detail) return data.detail
+    } catch { /* metin döndü */ }
+    try {
+      const text = await res.text()
+      if (text) return text
+    } catch { /* boş */ }
+    return `Sunucu hatası (${res.status})`
   }
 
   function addWarn(container, text, ok) {
@@ -251,8 +268,8 @@ export function buildUploadScreen(onReady) {
       clearInterval(timer)
 
       if (!res.ok) {
-        const err = await res.text()
-        throw new Error(err || `HTTP ${res.status}`)
+        const msg = await _parseError(res)
+        throw new Error(msg)
       }
 
       const data = await res.json()

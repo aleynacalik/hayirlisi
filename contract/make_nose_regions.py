@@ -39,15 +39,18 @@ def _dist_to_seg(pts, a, b):
 
 
 def build_region(verts, centers, radius,
-                 use_seg=False, z_min=None, x_min=None):
+                 use_seg=False, z_min=None, x_min=None, y_min=None,
+                 symmetric=False):
     """
-    verts   : (N, 3) float32  tüm FLAME köşeleri, metre
-    centers : list of (3,) arrays  anatomik merkezler
-    radius  : float  seçim yarıçapı, metre
-    use_seg : True ise centers[0]→centers[-1] kapsül seçimi
-    z_min   : None veya float  yalnız z > z_min köşeleri
-    x_min   : None veya float  yalnız |x| > x_min köşeleri (bilateral)
-    Returns : (idx: list[int], w: list[float])  ağırlığa göre azalan sırada
+    verts     : (N, 3) float32  tüm FLAME köşeleri, metre
+    centers   : list of (3,) arrays  anatomik merkezler
+    radius    : float  seçim yarıçapı, metre
+    use_seg   : True ise centers[0]→centers[-1] kapsül seçimi
+    z_min     : None veya float  yalnız z > z_min köşeleri
+    x_min     : None veya float  yalnız |x| > x_min köşeleri (bilateral)
+    y_min     : None veya float  yalnız y > y_min köşeleri
+    symmetric : True ise seçilen her köşenin x=-x aynasını da ekle
+    Returns   : (idx: list[int], w: list[float])  ağırlığa göre azalan sırada
     """
     if use_seg and len(centers) >= 2:
         dists = _dist_to_seg(verts, centers[0], centers[-1])
@@ -62,6 +65,8 @@ def build_region(verts, centers, radius,
         mask &= verts[:, 2] > z_min
     if x_min is not None:
         mask &= np.abs(verts[:, 0]) > x_min
+    if y_min is not None:
+        mask &= verts[:, 1] > y_min
 
     idx = np.where(mask)[0]
     if len(idx) == 0:
@@ -69,10 +74,28 @@ def build_region(verts, centers, radius,
 
     w = _smoothstep(dists[idx], radius)
     if w.max() > 0:
-        w = w / w.max()          # maksimum ağırlık = 1 (kaydırıcı değeri = gerçek mm)
+        w = w / w.max()
 
-    order = np.argsort(-w)
-    return idx[order].tolist(), w[order].round(4).tolist()
+    if symmetric:
+        # Her köşe için x=-x aynasını bul ve aynı ağırlıkla ekle
+        mirrored = verts[idx].copy()
+        mirrored[:, 0] *= -1
+        mirror_idx = []
+        mirror_w   = []
+        for i, (mv, mw) in enumerate(zip(mirrored, w)):
+            d = np.linalg.norm(verts - mv, axis=1)
+            nearest = int(np.argmin(d))
+            if nearest not in idx and nearest not in mirror_idx:
+                mirror_idx.append(nearest)
+                mirror_w.append(float(mw))
+        all_idx = np.concatenate([idx, mirror_idx])
+        all_w   = np.concatenate([w, mirror_w])
+    else:
+        all_idx = idx
+        all_w   = w
+
+    order = np.argsort(-all_w)
+    return all_idx[order].tolist(), all_w[order].round(4).tolist()
 
 
 # ── Ana fonksiyon ────────────────────────────────────────────────────────────
@@ -95,56 +118,64 @@ def main():
     z_ref = float(anc["subnasale"][2]) - 0.004
 
     # ── Araç bölgesi tanımları ───────────────────────────────────────────────
+    # subnasale'nin y değeri: length/columella üst dudağa kaymasın
+    y_sub = float(anc["subnasale"][1])
+
     REGIONS = {
         # 6 temel araç
         "dorsum": dict(
             centers=[anc["nasion"], anc["rhinion"], anc["pronasale"]],
-            radius=0.023, use_seg=True, z_min=z_ref,
+            radius=0.023, use_seg=True, z_min=z_ref, symmetric=True,
         ),
         "tip_projection": dict(
             centers=[anc["pronasale"]],
-            radius=0.015, z_min=z_ref,
+            radius=0.015, z_min=z_ref, symmetric=True,
         ),
         "tip_rotation": dict(
             centers=[anc["pronasale"]],
-            radius=0.018, z_min=z_ref,
+            radius=0.018, z_min=z_ref, symmetric=True,
         ),
         "tip_width": dict(
             centers=[anc["pronasale"]],
-            radius=0.013, z_min=z_ref,
+            radius=0.013, z_min=z_ref, symmetric=True,
         ),
         "alar_base": dict(
             centers=[anc["alar_l"], anc["alar_r"]],
-            radius=0.012,
+            radius=0.012, symmetric=True,
         ),
         "dorsum_width": dict(
             centers=[anc["rhinion"]],
-            radius=0.017, z_min=z_ref,
+            radius=0.017, z_min=z_ref, symmetric=True,
         ),
         # F14 ek araçlar
         "radix": dict(
+            # z_min yok: nasion köprünün üst kısmında, z_ref onu keser
             centers=[anc["nasion"]],
-            radius=0.014, z_min=z_ref,
+            radius=0.016, symmetric=True,
         ),
         "length": dict(
             centers=[anc["pronasale"], anc["subnasale"]],
             radius=0.016, use_seg=True, z_min=z_ref,
+            y_min=y_sub - 0.003,   # üst dudağa kaymasın
+            symmetric=True,
         ),
         "columella": dict(
             centers=[anc["subnasale"], anc["pronasale"]],
             radius=0.010, use_seg=True, z_min=z_ref,
+            y_min=y_sub - 0.003,   # üst dudağa kaymasın
+            symmetric=True,
         ),
         "alar_flare": dict(
             centers=[anc["alar_l"], anc["alar_r"]],
-            radius=0.013, x_min=0.004,
+            radius=0.013, x_min=0.004, symmetric=True,
         ),
         "deviation": dict(
             centers=[anc["rhinion"], anc["pronasale"]],
-            radius=0.020, use_seg=True, z_min=z_ref,
+            radius=0.020, use_seg=True, z_min=z_ref, symmetric=True,
         ),
         "supratip": dict(
             centers=[(anc["rhinion"] + anc["pronasale"]) / 2],
-            radius=0.011, z_min=z_ref,
+            radius=0.011, z_min=z_ref, symmetric=True,
         ),
     }
 
