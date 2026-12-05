@@ -1,4 +1,4 @@
-const SLOTS = [
+const REQUIRED_SLOTS = [
   {
     id: 'front',
     label: 'Ön (0°)',
@@ -19,26 +19,66 @@ const SLOTS = [
   },
 ]
 
+const OPTIONAL_SLOTS = [
+  {
+    id: 'right90',
+    label: 'Sağ Profil (90°)',
+    hint: 'İsteğe bağlı · kulak ve yan kafa',
+    icon: '→',
+    optional: true,
+  },
+  {
+    id: 'left90',
+    label: 'Sol Profil (90°)',
+    hint: 'İsteğe bağlı · kulak ve yan kafa',
+    icon: '←',
+    optional: true,
+  },
+]
+
+const ALL_SLOTS = [...REQUIRED_SLOTS, ...OPTIONAL_SLOTS]
+
 const STYLE = `
 #upload-screen {
   position: fixed; inset: 0; background: #000;
   display: flex; flex-direction: column;
   align-items: center; justify-content: center;
-  gap: 36px; z-index: 100; font-family: system-ui, -apple-system, sans-serif;
+  gap: 24px; padding: 24px 16px; overflow-y: auto;
+  z-index: 100; font-family: system-ui, -apple-system, sans-serif;
 }
 #upload-screen h1 {
   color: rgba(255,255,255,.85); font-size: 1.1rem; font-weight: 300;
   letter-spacing: .1em; text-transform: uppercase;
 }
-#slot-row {
+.slot-row {
   display: flex; gap: 12px; flex-wrap: wrap; justify-content: center;
 }
+.optional-heading {
+  color: rgba(255,255,255,.35); font-size: .7rem; letter-spacing: .08em;
+  text-transform: uppercase; margin-top: 2px;
+}
 .slot-card {
+  position: relative;
   width: 168px; background: #111; border: 1px solid rgba(255,255,255,.1);
   border-radius: 12px; padding: 20px 14px; display: flex;
   flex-direction: column; align-items: center; gap: 10px;
   cursor: pointer; transition: all .2s;
 }
+.slot-card.optional {
+  border-style: dashed; border-color: rgba(255,255,255,.12);
+  padding: 14px 12px; width: 160px;
+}
+.slot-card.optional.filled { border-style: solid; }
+.slot-clear {
+  position: absolute; top: 6px; right: 6px;
+  width: 20px; height: 20px; border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.7);
+  color: rgba(255,255,255,.7); font-size: .75rem; line-height: 1;
+  display: none; align-items: center; justify-content: center;
+  cursor: pointer; padding: 0;
+}
+.slot-clear:hover { background: rgba(255,255,255,.15); color: #fff; }
+.slot-card.filled .slot-clear { display: flex; }
 .slot-card:hover, .slot-card.drag-over {
   background: #1a1a1a; border-color: rgba(255,255,255,.25);
 }
@@ -103,6 +143,8 @@ const ALLOWED_YAW = {
   front:   [-20, 20],
   right45: [15, 75],
   left45:  [-75, -15],
+  right90: [55, 115],
+  left90:  [-115, -55],
 }
 
 function isAngleAcceptable(slotId, data) {
@@ -130,6 +172,15 @@ export function buildUploadScreen(onReady) {
 
   const slotRow = document.createElement('div')
   slotRow.id = 'slot-row'
+  slotRow.className = 'slot-row'
+
+  const optHeading = document.createElement('div')
+  optHeading.className = 'optional-heading'
+  optHeading.textContent = 'İsteğe bağlı profil (kulak ve yan kafa için)'
+
+  const optRow = document.createElement('div')
+  optRow.id = 'optional-slot-row'
+  optRow.className = 'slot-row'
 
   const fileMap = {}       // slotId -> File
   const stateMap = {}      // slotId -> 'pending' | 'ok' | 'invalid' | 'offline'
@@ -137,9 +188,9 @@ export function buildUploadScreen(onReady) {
   const checkSeq = {}      // slotId -> son istek numarası (eski yanıtları yoksay)
   const cards = {}
 
-  SLOTS.forEach(slot => {
+  function createSlotCard(slot) {
     const card = document.createElement('div')
-    card.className = 'slot-card'
+    card.className = slot.optional ? 'slot-card optional' : 'slot-card'
     card.title = `${slot.label} fotoğrafı yükle`
 
     const icon = document.createElement('div')
@@ -162,6 +213,19 @@ export function buildUploadScreen(onReady) {
     warnings.className = 'slot-warnings'
 
     card.append(icon, preview, label, hint, warnings)
+
+    if (slot.optional) {
+      const clearBtn = document.createElement('button')
+      clearBtn.type = 'button'
+      clearBtn.className = 'slot-clear'
+      clearBtn.title = 'Fotoğrafı kaldır'
+      clearBtn.textContent = '×'
+      clearBtn.addEventListener('click', e => {
+        e.stopPropagation()
+        clearSlot(slot.id, preview, warnings, card)
+      })
+      card.appendChild(clearBtn)
+    }
 
     // Gizli file input
     const input = document.createElement('input')
@@ -188,9 +252,12 @@ export function buildUploadScreen(onReady) {
       input.value = ''
     })
 
-    slotRow.appendChild(card)
     cards[slot.id] = { card, warnings }
-  })
+    return card
+  }
+
+  REQUIRED_SLOTS.forEach(slot => slotRow.appendChild(createSlotCard(slot)))
+  OPTIONAL_SLOTS.forEach(slot => optRow.appendChild(createSlotCard(slot)))
 
   const btn = document.createElement('button')
   btn.id = 'reconstruct-btn'
@@ -199,7 +266,7 @@ export function buildUploadScreen(onReady) {
   const poseWarning = document.createElement('div')
   poseWarning.id = 'pose-warning'
 
-  screen.append(slotRow, btn, poseWarning)
+  screen.append(slotRow, optHeading, optRow, btn, poseWarning)
   document.body.appendChild(screen)
 
   // İlerleme overlay
@@ -238,20 +305,32 @@ export function buildUploadScreen(onReady) {
     checkSlot(slotId, file, warningsEl, seq)
   }
 
+  function clearSlot(slotId, preview, warningsEl, card) {
+    delete fileMap[slotId]
+    delete stateMap[slotId]
+    delete reasonMap[slotId]
+    checkSeq[slotId] = (checkSeq[slotId] ?? 0) + 1
+    card.classList.remove('filled')
+    preview.removeAttribute('src')
+    warningsEl.innerHTML = ''
+    updateBtn()
+  }
+
   function updateBtn() {
-    const allFilled = SLOTS.every(s => fileMap[s.id])
-    if (!allFilled) {
+    const reqFilled = REQUIRED_SLOTS.every(s => fileMap[s.id])
+    if (!reqFilled) {
       btn.classList.remove('ready')
       poseWarning.textContent = ''
       return
     }
-    if (SLOTS.some(s => stateMap[s.id] === 'pending')) {
+    const filledSlots = ALL_SLOTS.filter(s => fileMap[s.id])
+    if (filledSlots.some(s => stateMap[s.id] === 'pending')) {
       btn.classList.remove('ready')
       poseWarning.textContent = 'Fotoğraflar kontrol ediliyor…'
       return
     }
-    const wrong = SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] === 'wrong')
-    const bad = SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] !== 'wrong')
+    const wrong = filledSlots.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] === 'wrong')
+    const bad = filledSlots.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] !== 'wrong')
     if (wrong.length || bad.length) {
       btn.classList.remove('ready')
       const parts = []
@@ -265,7 +344,7 @@ export function buildUploadScreen(onReady) {
       return
     }
     btn.classList.add('ready')
-    poseWarning.textContent = SLOTS.some(s => stateMap[s.id] === 'offline')
+    poseWarning.textContent = filledSlots.some(s => stateMap[s.id] === 'offline')
       ? 'Sunucu kontrolü yapılamadı, devam edebilirsiniz.'
       : ''
   }
@@ -340,7 +419,7 @@ export function buildUploadScreen(onReady) {
   }
 
   function labelOf(id) {
-    return SLOTS.find(s => s.id === id)?.label ?? id
+    return ALL_SLOTS.find(s => s.id === id)?.label ?? id
   }
 
   // --- Reconstruct ---
@@ -360,7 +439,9 @@ export function buildUploadScreen(onReady) {
 
     try {
       const fd = new FormData()
-      SLOTS.forEach(s => fd.append(s.id, fileMap[s.id]))
+      ALL_SLOTS.forEach(s => {
+        if (fileMap[s.id]) fd.append(s.id, fileMap[s.id])
+      })
       stepEl.textContent = 'Model oluşturuluyor…'
 
       const res = await fetch('/api/reconstruct', { method: 'POST', body: fd })
