@@ -3,21 +3,161 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Burun Simülasyonu</title>
+  <title>Model Düzenleyici</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { background: #000; overflow: hidden; }
-    #app { display: block; width: 100vw; height: 100vh; }
-    #clock {
-      position: fixed; top: 12px; left: 20px;
-      color: rgba(255,255,255,.35); font-family: system-ui; font-size: .78rem;
-      letter-spacing: .04em; pointer-events: none;
+
+    body {
+      background: #f2f2f7;
+      font-family: system-ui, -apple-system, sans-serif;
+      height: 100vh; overflow: hidden;
+      display: flex; flex-direction: column;
+      color: #1d1d1f;
     }
+
+    /* ── Header ──────────────────────────────── */
+    #app-header {
+      height: 54px; background: #fff;
+      border-bottom: 1px solid #e5e5ea;
+      display: flex; align-items: center;
+      justify-content: space-between;
+      padding: 0 20px; flex-shrink: 0;
+    }
+    #header-left { display: flex; align-items: center; gap: 10px; }
+    .app-logo {
+      width: 30px; height: 30px; background: #1d1d1f; border-radius: 7px;
+      display: flex; align-items: center; justify-content: center;
+      color: #fff; font-size: 15px; flex-shrink: 0;
+    }
+    #app-header h1 { font-size: .95rem; font-weight: 600; letter-spacing: -.01em; }
+    #header-right { display: flex; align-items: center; gap: 8px; }
+    #clock { font-size: .72rem; color: #8e8e93; letter-spacing: .03em; margin-right: 8px; }
+
+    .hdr-btn {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 6px 14px; border-radius: 8px; font-size: .78rem;
+      font-weight: 500; cursor: pointer; transition: background .15s;
+      border: 1px solid #e5e5ea; background: #fff; color: #3a3a3c;
+      white-space: nowrap;
+    }
+    .hdr-btn:hover { background: #f2f2f7; }
+    .hdr-btn.active { background: #f2f2f7; border-color: #d1d1d6; }
+    .hdr-btn.primary { background: #1d1d1f; color: #fff; border-color: #1d1d1f; }
+    .hdr-btn.primary:hover { background: #3a3a3c; }
+    .hdr-btn:disabled { opacity: .32; pointer-events: none; }
+
+    /* ── Main layout ─────────────────────────── */
+    #main-layout {
+      flex: 1; display: flex; gap: 10px;
+      padding: 10px; overflow: hidden; min-height: 0;
+    }
+
+    /* ── Preview card ────────────────────────── */
+    #preview-card {
+      flex: 1; background: #fff; border-radius: 12px;
+      border: 1px solid #e5e5ea;
+      display: flex; flex-direction: column; overflow: hidden;
+      min-width: 0;
+    }
+    #preview-top {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 9px 14px; border-bottom: 1px solid #f2f2f7; flex-shrink: 0;
+    }
+    #preview-top-label { font-size: .75rem; font-weight: 500; color: #8e8e93; }
+    #current-view-label { font-size: .72rem; color: #c7c7cc; letter-spacing: .03em; }
+
+    #canvas-wrap { flex: 1; position: relative; overflow: hidden; }
+    #canvas-wrap canvas { display: block; width: 100% !important; height: 100% !important; }
+
+    #empty-state {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 10px;
+      pointer-events: none;
+    }
+    .empty-icon {
+      width: 54px; height: 54px; border: 1.5px solid #d1d1d6; border-radius: 14px;
+      display: flex; align-items: center; justify-content: center;
+      color: #c7c7cc; font-size: 22px;
+    }
+    #empty-state h3 { font-size: .9rem; font-weight: 600; color: #3a3a3c; }
+    #empty-state p  { font-size: .78rem; color: #8e8e93; }
+
+    #view-bar-wrap {
+      padding: 8px 12px; display: flex; justify-content: center; flex-shrink: 0;
+      border-top: 1px solid #f2f2f7;
+    }
+
+    /* ── Right panel ─────────────────────────── */
+    #right-panel {
+      width: 300px; background: #fff; border-radius: 12px;
+      border: 1px solid #e5e5ea;
+      display: flex; flex-direction: column; overflow: hidden; flex-shrink: 0;
+    }
+
+    /* ── Bottom bar ──────────────────────────── */
+    #bottom-bar {
+      height: 44px; background: #fff; border-top: 1px solid #e5e5ea;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 20px; flex-shrink: 0;
+    }
+    #timing-info {
+      display: flex; gap: 18px; font-size: .71rem; color: #8e8e93;
+    }
+    #timing-info strong { color: #3a3a3c; font-weight: 600; }
+    #export-btns { display: flex; gap: 6px; }
+
+    .foot-btn {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 5px 12px; border-radius: 7px; font-size: .72rem;
+      cursor: pointer; transition: background .15s; letter-spacing: .01em;
+      border: 1px solid #e5e5ea; background: transparent; color: #6e6e73;
+    }
+    .foot-btn:hover { background: #f2f2f7; color: #1d1d1f; border-color: #d1d1d6; }
   </style>
 </head>
 <body>
-  <canvas id="app"></canvas>
-  <div id="clock"></div>
+
+  <header id="app-header">
+    <div id="header-left">
+      <div class="app-logo">⬡</div>
+      <h1>Model Düzenleyici</h1>
+    </div>
+    <div id="header-right">
+      <div id="clock"></div>
+      <button id="btn-compare" class="hdr-btn">⊟ Karşılaştır</button>
+      <button id="btn-undo" class="hdr-btn" disabled>↩ Geri Al</button>
+      <button id="btn-new" class="hdr-btn primary">+ Yeni Model</button>
+    </div>
+  </header>
+
+  <div id="main-layout">
+    <div id="preview-card">
+      <div id="preview-top">
+        <span id="preview-top-label">Önizleme</span>
+        <span id="current-view-label"></span>
+      </div>
+      <div id="canvas-wrap">
+        <canvas id="app"></canvas>
+        <div id="empty-state">
+          <div class="empty-icon">⊡</div>
+          <h3>Model önizlemesi</h3>
+          <p>Başlamak için "Yeni Model"i seçin.</p>
+        </div>
+      </div>
+      <div id="view-bar-wrap"></div>
+    </div>
+    <div id="right-panel"></div>
+  </div>
+
+  <footer id="bottom-bar">
+    <div id="timing-info"></div>
+    <div id="export-btns">
+      <button id="btn-json" class="foot-btn">↓ JSON İndir</button>
+      <button id="btn-glb"  class="foot-btn">↓ GLB İndir</button>
+      <button id="btn-pafta" class="foot-btn">↓ Pafta İndir</button>
+    </div>
+  </footer>
+
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

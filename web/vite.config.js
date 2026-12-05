@@ -6,4 +6,10 @@ export default defineConfig({
   build: {
     outDir: 'dist',
   },
+  server: {
+    proxy: {
+      '/api': 'http://localhost:8000',
+      '/models': 'http://localhost:8000',
+    },
+  },
 })

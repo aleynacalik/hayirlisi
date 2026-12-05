@@ -1,31 +1,35 @@
 const PANEL_STYLE = `
 #tool-panel {
-  position: fixed; top: 0; right: 0; height: 100vh;
-  width: 240px; background: #111; color: #fff;
+  width: 100%; height: 100%;
+  background: #fff; color: #1d1d1f;
   font-family: system-ui, -apple-system, sans-serif; font-size: 12px;
-  padding: 20px 16px 16px; overflow-y: auto;
+  padding: 14px 16px 16px; overflow-y: auto;
   display: flex; flex-direction: column; gap: 2px;
-  border-left: 1px solid rgba(255,255,255,.08);
 }
-#tool-panel::-webkit-scrollbar { width: 0; }
+#tool-panel::-webkit-scrollbar { width: 4px; }
+#tool-panel::-webkit-scrollbar-thumb { background: #d1d1d6; border-radius: 2px; }
 .tool-row {
   display: flex; flex-direction: column; gap: 4px;
-  padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,.06);
+  padding: 10px 0; border-bottom: 1px solid #f2f2f7;
 }
 .tool-row:last-of-type { border-bottom: none; }
-.tool-row label { font-weight: 400; color: rgba(255,255,255,.55); font-size: 11px; letter-spacing: .02em; }
-.tool-row input[type=range] { width: 100%; accent-color: #fff; cursor: pointer; }
-.tool-row .val { font-size: 10px; color: rgba(255,255,255,.35); text-align: right; font-variant-numeric: tabular-nums; letter-spacing: .03em; }
-.tool-row .reset-btn {
-  display: none;
+.tool-row label { font-weight: 500; color: #3a3a3c; font-size: .75rem; letter-spacing: .01em; }
+.tool-row input[type=range] { width: 100%; accent-color: #1d1d1f; cursor: pointer; }
+.tool-row .val { font-size: .68rem; color: #8e8e93; text-align: right; font-variant-numeric: tabular-nums; letter-spacing: .03em; }
+.tool-row .reset-btn { display: none; }
+#panel-header {
+  font-weight: 600; font-size: .78rem; color: #8e8e93;
+  letter-spacing: .04em; text-transform: uppercase;
+  padding-bottom: 10px; border-bottom: 1px solid #e5e5ea;
+  margin-bottom: 2px;
 }
 #panel-reset {
-  margin-top: 16px; padding: 10px; background: transparent;
-  border: 1px solid rgba(255,255,255,.12); border-radius: 8px;
-  color: rgba(255,255,255,.4); font-size: 11px; cursor: pointer;
-  transition: all .2s; letter-spacing: .04em;
+  margin-top: 14px; padding: 9px; background: transparent;
+  border: 1px solid #e5e5ea; border-radius: 8px;
+  color: #6e6e73; font-size: .72rem; cursor: pointer;
+  transition: all .15s; letter-spacing: .02em;
 }
-#panel-reset:hover { border-color: rgba(255,255,255,.25); color: rgba(255,255,255,.8); }
+#panel-reset:hover { border-color: #d1d1d6; color: #1d1d1f; background: #f2f2f7; }
 `
 
 /**
@@ -44,7 +48,7 @@ export function buildToolPanel(regions, onChange, onReset, onToolFocus) {
   panel.id = 'tool-panel'
 
   const header = document.createElement('div')
-  header.style.cssText = 'color:#fff;font-weight:700;font-size:.95rem;letter-spacing:.04em;padding-bottom:6px;border-bottom:1px solid #334;'
+  header.id = 'panel-header'
   header.textContent = 'Burun Araçları'
   panel.appendChild(header)
 
@@ -102,7 +106,9 @@ export function buildToolPanel(regions, onChange, onReset, onToolFocus) {
   })
   panel.appendChild(resetAll)
 
-  document.body.appendChild(panel)
+  const rightPanel = document.getElementById('right-panel')
+  if (rightPanel) rightPanel.appendChild(panel)
+  else document.body.appendChild(panel)
 
   return {
     panel,

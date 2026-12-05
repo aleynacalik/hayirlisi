@@ -58,19 +58,18 @@ export class CameraAnimator {
 // --- Görünüm butonu çubuğu ---
 const BAR_STYLE = `
 #view-bar {
-  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-  display: flex; gap: 2px; z-index: 50;
-  background: rgba(255,255,255,.07); border-radius: 20px; padding: 3px;
-  border: 1px solid rgba(255,255,255,.1);
+  display: flex; gap: 2px;
+  background: #f2f2f7; border-radius: 20px; padding: 3px;
+  border: 1px solid #e5e5ea;
 }
 .view-btn {
-  padding: 5px 14px; background: transparent; color: rgba(255,255,255,.4);
+  padding: 5px 14px; background: transparent; color: #8e8e93;
   border: none; border-radius: 16px; font-size: .72rem;
   cursor: pointer; font-family: system-ui; transition: all .18s;
-  letter-spacing: .03em;
+  letter-spacing: .02em;
 }
-.view-btn:hover  { color: rgba(255,255,255,.75); }
-.view-btn.active { background: rgba(255,255,255,.12); color: #fff; }
+.view-btn:hover  { color: #3a3a3c; }
+.view-btn.active { background: #fff; color: #1d1d1f; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
 `
 
 export function buildViewBar(onSelect) {
@@ -95,11 +94,15 @@ export function buildViewBar(onSelect) {
     btns[id] = btn
   })
 
-  document.body.appendChild(bar)
+  const wrap = document.getElementById('view-bar-wrap')
+  if (wrap) wrap.appendChild(bar)
+  else document.body.appendChild(bar)
 
   function setActive(id) {
     Object.values(btns).forEach(b => b.classList.remove('active'))
     btns[id]?.classList.add('active')
+    const label = document.getElementById('current-view-label')
+    if (label) label.textContent = VIEW_DEFS[id]?.label ?? ''
   }
 
   setActive('front')

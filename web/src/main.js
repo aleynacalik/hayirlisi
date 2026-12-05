@@ -13,21 +13,22 @@ import regions from '../../contract/nose_regions.json'
 
 // --- Renderer ---
 const canvas = document.getElementById('app')
+const canvasWrap = document.getElementById('canvas-wrap')
+
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
 renderer.setPixelRatio(window.devicePixelRatio)
-renderer.setSize(window.innerWidth, window.innerHeight)
 renderer.outputColorSpace = THREE.SRGBColorSpace
 
 // --- Sahne ---
 const scene = new THREE.Scene()
-scene.background = new THREE.Color(0x1a1a2e)
+scene.background = new THREE.Color(0xf5f5f5)
 
 // --- Kamera ---
-const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.001, 10)
+const camera = new THREE.PerspectiveCamera(45, 1, 0.001, 10)
 camera.position.set(0, 0, 0.35)
 
 // --- Işıklar ---
-const ambient = new THREE.AmbientLight(0xffffff, 0.6)
+const ambient = new THREE.AmbientLight(0xffffff, 0.8)
 scene.add(ambient)
 const key = new THREE.DirectionalLight(0xffffff, 1.2)
 key.position.set(0.5, 1, 1)
@@ -44,6 +45,20 @@ controls.minDistance = 0.05
 controls.maxDistance = 1.5
 controls.target.set(0, 0.02, 0)
 controls.update()
+
+// --- Canvas boyutu ---
+function resizeToWrap() {
+  const w = canvasWrap.clientWidth
+  const h = canvasWrap.clientHeight
+  if (w === 0 || h === 0) return
+  renderer.setSize(w, h, false)
+  camera.aspect = w / h
+  camera.updateProjectionMatrix()
+}
+
+const ro = new ResizeObserver(resizeToWrap)
+ro.observe(canvasWrap)
+resizeToWrap()
 
 // --- Yardımcı modüller ---
 const camAnim  = new CameraAnimator(camera, controls)
@@ -97,13 +112,36 @@ function addFallbackSphere() {
   registerMesh(geo)
 }
 
-// --- Görünüm çubuğu (başta gizli) ---
+// --- Header butonları ---
+const btnCompare = document.getElementById('btn-compare')
+const btnUndo    = document.getElementById('btn-undo')
+const btnNew     = document.getElementById('btn-new')
+
+const COMPARE_MODES  = ['off', 'split', 'curtain']
+const COMPARE_LABELS = { off: '⊟ Karşılaştır', split: '⊟ Yan Yana ✓', curtain: '⊟ Perde ✓' }
+let compareIdx = 0
+
+btnCompare?.addEventListener('click', () => {
+  compareIdx = (compareIdx + 1) % COMPARE_MODES.length
+  const mode = COMPARE_MODES[compareIdx]
+  compare.setMode(mode)
+  btnCompare.textContent = COMPARE_LABELS[mode]
+  btnCompare.classList.toggle('active', mode !== 'off')
+})
+
+btnNew?.addEventListener('click', () => location.reload())
+
+function updateUndoBtn() {
+  if (btnUndo) btnUndo.disabled = !history.canUndo()
+}
+
+// --- Görünüm çubuğu ---
 const { bar: viewBar, setActive: setViewActive } = buildViewBar((viewId) => {
   camAnim.goTo(viewId, faceCenter)
 })
 viewBar.style.display = 'none'
 
-// --- Araç paneli (başta gizli) ---
+// --- Araç paneli ---
 const { panel: toolPanel, getValues, resetAll: panelResetAll, setToolValue } = buildToolPanel(
   regions,
   (name, val) => {
@@ -125,81 +163,7 @@ const { panel: toolPanel, getValues, resetAll: panelResetAll, setToolValue } = b
 )
 toolPanel.style.display = 'none'
 
-// --- Aksiyon çubuğu (sağ alt) ---
-const ACTION_STYLE = `
-#action-bar {
-  position: fixed; bottom: 24px; left: 20px;
-  display: none; flex-direction: column; gap: 4px; z-index: 60;
-}
-.act-btn {
-  padding: 7px 16px; background: transparent;
-  color: rgba(255,255,255,.35);
-  border: 1px solid rgba(255,255,255,.1); border-radius: 8px; font-size: .72rem;
-  cursor: pointer; font-family: system-ui; white-space: nowrap;
-  transition: all .2s; letter-spacing: .03em;
-}
-.act-btn:hover  { color: rgba(255,255,255,.8); border-color: rgba(255,255,255,.25); }
-.act-btn.active { color: #fff; border-color: rgba(255,255,255,.3); background: rgba(255,255,255,.08); }
-.act-btn:disabled { opacity: .2; pointer-events: none; }
-#toast {
-  position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%);
-  background: rgba(30,30,30,0.95); color: rgba(255,255,255,.7); padding: 8px 20px;
-  border-radius: 20px; font-size: .75rem; font-family: system-ui;
-  border: 1px solid rgba(255,255,255,.1);
-  pointer-events: none; opacity: 0; transition: opacity .3s; z-index: 80;
-  letter-spacing: .03em;
-}
-#toast.show { opacity: 1; }
-
-/* F18: Süre bilgi çubuğu */
-#timing-bar {
-  position: fixed; top: 0; left: 0; right: 240px;
-  background: rgba(0,0,0,.8); color: rgba(255,255,255,.2); font-size: .66rem;
-  font-family: system-ui; padding: 5px 20px; display: none;
-  gap: 20px; flex-wrap: wrap; z-index: 50;
-  border-bottom: 1px solid rgba(255,255,255,.05);
-  letter-spacing: .03em;
-}
-#timing-bar span { color: rgba(255,255,255,.45); }
-
-/* F19: Mobil */
-@media (max-width: 700px) {
-  #tool-panel {
-    width: 100vw; height: auto; max-height: 40vh;
-    top: auto; bottom: 0; right: 0; left: 0;
-    flex-direction: row; flex-wrap: wrap; gap: 0;
-    padding: 10px 12px 8px;
-    border-top: 1px solid rgba(255,255,255,.08); border-left: none;
-  }
-  .tool-row { width: 50%; padding: 8px 8px 8px 0; }
-  #panel-reset { width: 100%; margin-top: 4px; }
-  #action-bar { bottom: auto; top: 50px; left: 10px; }
-  #view-bar { bottom: calc(40vh + 10px); }
-  #timing-bar { right: 0; }
-}
-`
-const actStyle = document.createElement('style')
-actStyle.textContent = ACTION_STYLE
-document.head.appendChild(actStyle)
-
-const actionBar = document.createElement('div')
-actionBar.id = 'action-bar'
-
-const COMPARE_MODES = ['off', 'split', 'curtain']
-const COMPARE_LABELS = { off: 'Karşılaştır', split: 'Yan Yana ✓', curtain: 'Perde ✓' }
-let compareIdx = 0
-const compareBtn = _actBtn(COMPARE_LABELS.off)
-compareBtn.addEventListener('click', () => {
-  compareIdx = (compareIdx + 1) % COMPARE_MODES.length
-  const mode = COMPARE_MODES[compareIdx]
-  compare.setMode(mode)
-  compareBtn.textContent = COMPARE_LABELS[mode]
-  compareBtn.classList.toggle('active', mode !== 'off')
-})
-
-const undoBtn = _actBtn('Geri Al')
-undoBtn.disabled = true
-undoBtn.addEventListener('click', () => {
+btnUndo?.addEventListener('click', () => {
   const entry = history.undo()
   if (!entry) return
   toolValues[entry.name] = entry.val
@@ -208,24 +172,32 @@ undoBtn.addEventListener('click', () => {
   updateUndoBtn()
 })
 
-const exportJsonBtn = _actBtn('JSON İndir')
-exportJsonBtn.addEventListener('click', () => {
+// --- Export butonları (footer) ---
+document.getElementById('btn-json')?.addEventListener('click', () => {
   exportJSON(currentModelUrl, regions.tools, toolValues)
 })
-
-const exportGlbBtn = _actBtn('GLB İndir')
-exportGlbBtn.addEventListener('click', () => exportGLB(currentModelUrl))
-
-const paftaBtn = _actBtn('Pafta İndir')
-paftaBtn.addEventListener('click', () => exportPafta(renderer, scene, camera, faceCenter))
-
-const newModelBtn = _actBtn('Yeni Model')
-newModelBtn.addEventListener('click', () => location.reload())
-
-actionBar.append(compareBtn, undoBtn, exportJsonBtn, exportGlbBtn, paftaBtn, newModelBtn)
-document.body.appendChild(actionBar)
+document.getElementById('btn-glb')?.addEventListener('click', () => {
+  exportGLB(currentModelUrl)
+})
+document.getElementById('btn-pafta')?.addEventListener('click', () => {
+  exportPafta(renderer, scene, camera, faceCenter)
+})
 
 // --- Toast bildirimi ---
+const TOAST_STYLE = `
+#toast {
+  position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%);
+  background: rgba(29,29,31,0.92); color: rgba(255,255,255,.85); padding: 8px 20px;
+  border-radius: 20px; font-size: .75rem; font-family: system-ui;
+  pointer-events: none; opacity: 0; transition: opacity .3s; z-index: 80;
+  letter-spacing: .02em; white-space: nowrap;
+}
+#toast.show { opacity: 1; }
+`
+const toastStyle = document.createElement('style')
+toastStyle.textContent = TOAST_STYLE
+document.head.appendChild(toastStyle)
+
 const toastEl = document.createElement('div')
 toastEl.id = 'toast'
 document.body.appendChild(toastEl)
@@ -237,29 +209,15 @@ function showToast(msg, durationMs = 3000) {
   _toastTimer = setTimeout(() => toastEl.classList.remove('show'), durationMs)
 }
 
-function _actBtn(label) {
-  const b = document.createElement('button')
-  b.className = 'act-btn'
-  b.textContent = label
-  return b
-}
-
-function updateUndoBtn() {
-  undoBtn.disabled = !history.canUndo()
-}
-
-// --- F18: Timing bar ---
-const timingBar = document.createElement('div')
-timingBar.id = 'timing-bar'
-document.body.appendChild(timingBar)
-
+// --- Timing info (footer) ---
 function showTiming(seconds) {
   if (!seconds) return
+  const timingInfo = document.getElementById('timing-info')
+  if (!timingInfo) return
   const labels = { check: 'kontrol', fit: 'oturtma', nose: 'burun', texture: 'doku', glb: 'GLB', total: 'toplam' }
-  timingBar.innerHTML = Object.entries(seconds)
-    .map(([k, v]) => `${labels[k] ?? k}: <span>${v.toFixed(1)} sn</span>`)
+  timingInfo.innerHTML = Object.entries(seconds)
+    .map(([k, v]) => `${labels[k] ?? k}: <strong>${v.toFixed(1)} sn</strong>`)
     .join(' · ')
-  timingBar.style.display = 'flex'
 }
 
 // --- Ctrl+Z kısayolu ---
@@ -301,7 +259,14 @@ buildUploadScreen((data) => {
     )
   }
 
-  // Sunucudan gelen süre ve uyarıları göster
+  // Empty state gizle
+  const emptyState = document.getElementById('empty-state')
+  if (emptyState) emptyState.style.display = 'none'
+
+  // Panelleri göster
+  toolPanel.style.display = ''
+  viewBar.style.display = ''
+
   showTiming(data?.seconds)
   if (data?.seconds?.total) {
     showToast(`Model hazır — ${data.seconds.total.toFixed(1)} sn`, 5000)
@@ -312,25 +277,17 @@ buildUploadScreen((data) => {
     setTimeout(() => showToast(`⚠ ${data.warnings.join(' · ')}`), 5000)
   }
 
-  toolPanel.style.display = ''
-  viewBar.style.display = ''
-  actionBar.style.display = 'flex'
   camAnim.goTo('front', faceCenter)
   setViewActive('front')
 })
 
 // --- Canlı saat ---
 const clockEl = document.getElementById('clock')
-function updateClock() { clockEl.textContent = new Date().toLocaleTimeString('tr-TR') }
+function updateClock() {
+  if (clockEl) clockEl.textContent = new Date().toLocaleTimeString('tr-TR')
+}
 updateClock()
 setInterval(updateClock, 1000)
-
-// --- Boyut güncelleme ---
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(window.innerWidth, window.innerHeight)
-})
 
 // --- Animate loop ---
 function animate() {
