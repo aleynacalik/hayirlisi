@@ -246,10 +246,11 @@ def _side(base: np.ndarray) -> np.ndarray:
 
 
 def _rsign(name: str) -> float:
-    """tip_rotation yönü ekip kararı bekliyor. Sağ el kuralında (X ekseni) pozitif açı burun ucunu AŞAĞI indirir.
-    TIP_ROTATION_SIGN=1  : kaydırıcı +15 = sağ el kuralı (bugünkü arayüz, uç iner)
-    TIP_ROTATION_SIGN=-1 : kaydırıcı +15 = uç KALKAR ("kalkıklık" etiketine uygun); arayüz açıyı tersine uygulamalı."""
-    return float(os.environ.get("TIP_ROTATION_SIGN", "1")) if name == "tip_rotation" else 1.0
+    """tip_rotation yönü. Sağ el kuralında (X ekseni) pozitif açı burun ucunu AŞAĞI indirir.
+    TIP_ROTATION_SIGN=-1 (varsayılan): kaydırıcı +15 = uç KALKAR ("kalkıklık" etiketine uygun); arayüz
+                                       açıyı tersine uygular (web/src/deform.js:87, karar A).
+    TIP_ROTATION_SIGN=1                : kaydırıcı +15 = sağ el kuralı (eski arayüz, uç iner; karar B)."""
+    return float(os.environ.get("TIP_ROTATION_SIGN", "-1")) if name == "tip_rotation" else 1.0
 
 
 def ref_offset(tool: Tool, value: float, base: np.ndarray) -> np.ndarray:
