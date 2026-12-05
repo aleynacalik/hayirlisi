@@ -1,20 +1,25 @@
+import { buildFaceIdCapture } from './faceid.js'
+
 const REQUIRED_SLOTS = [
   {
     id: 'front',
+    checkSlot: 'front',
     label: 'Ön (0°)',
     hint: 'Kameraya düz bakın, nötr ifade',
     icon: '👤',
   },
   {
     id: 'right45',
-    label: 'Sağ 45°',
-    hint: 'Başı sağa 45° çevirin',
+    checkSlot: 'right45',
+    label: 'Sağ Çapraz',
+    hint: 'Başı sağa doğru çevirin',
     icon: '↗',
   },
   {
     id: 'left45',
-    label: 'Sol 45°',
-    hint: 'Başı sola 45° çevirin',
+    checkSlot: 'left45',
+    label: 'Sol Çapraz',
+    hint: 'Başı sola doğru çevirin',
     icon: '↖',
   },
 ]
@@ -22,17 +27,37 @@ const REQUIRED_SLOTS = [
 const OPTIONAL_SLOTS = [
   {
     id: 'right90',
-    label: 'Sağ Yan (55–75°)',
-    hint: 'İsteğe bağlı · kulak ve yan kafa (tam 90° değil)',
+    checkSlot: 'right90',
+    label: 'Sağ Yan',
+    hint: 'İsteğe bağlı · sağ kulak/yan',
     icon: '→',
     optional: true,
   },
   {
     id: 'left90',
-    label: 'Sol Yan (55–75°)',
-    hint: 'İsteğe bağlı · kulak ve yan kafa (tam 90° değil)',
+    checkSlot: 'left90',
+    label: 'Sol Yan',
+    hint: 'İsteğe bağlı · sol kulak/yan',
     icon: '←',
     optional: true,
+  },
+  {
+    id: 'up',
+    checkSlot: 'front',
+    label: 'Yukarıdan',
+    hint: 'İsteğe bağlı · üst açı/alın',
+    icon: '↑',
+    optional: true,
+    allowPitch: true,
+  },
+  {
+    id: 'down',
+    checkSlot: 'front',
+    label: 'Aşağıdan',
+    hint: 'İsteğe bağlı · burun altı',
+    icon: '↓',
+    optional: true,
+    allowPitch: true,
   },
 ]
 
@@ -43,30 +68,47 @@ const STYLE = `
   position: fixed; inset: 0; background: #000;
   display: flex; flex-direction: column;
   align-items: center; justify-content: center;
-  gap: 24px; padding: 24px 16px; overflow-y: auto;
+  gap: 20px; padding: 24px 16px; overflow-y: auto;
   z-index: 100; font-family: system-ui, -apple-system, sans-serif;
 }
 #upload-screen h1 {
-  color: rgba(255,255,255,.85); font-size: 1.1rem; font-weight: 300;
+  color: rgba(255,255,255,.85); font-size: 1.05rem; font-weight: 300;
   letter-spacing: .1em; text-transform: uppercase;
 }
+.mode-tabs {
+  display: inline-flex; padding: 3px; border-radius: 980px;
+  background: #141414; border: 1px solid rgba(255,255,255,.12);
+  gap: 2px;
+}
+.mode-tab {
+  padding: 7px 18px; border-radius: 980px; border: none;
+  background: transparent; color: rgba(255,255,255,.5);
+  font-size: .74rem; letter-spacing: .04em; cursor: pointer;
+  transition: all .2s;
+}
+.mode-tab:hover { color: rgba(255,255,255,.8); }
+.mode-tab.active { background: rgba(255,255,255,.14); color: #fff; }
+#files-panel {
+  display: flex; flex-direction: column; align-items: center; gap: 16px;
+}
+#files-panel.hidden { display: none; }
 .slot-row {
   display: flex; gap: 12px; flex-wrap: wrap; justify-content: center;
 }
 .optional-heading {
-  color: rgba(255,255,255,.35); font-size: .7rem; letter-spacing: .08em;
-  text-transform: uppercase; margin-top: 2px;
+  color: rgba(255,255,255,.35); font-size: .68rem; letter-spacing: .08em;
+  text-transform: uppercase; margin-top: 2px; text-align: center;
 }
 .slot-card {
   position: relative;
-  width: 168px; background: #111; border: 1px solid rgba(255,255,255,.1);
-  border-radius: 12px; padding: 20px 14px; display: flex;
-  flex-direction: column; align-items: center; gap: 10px;
+  width: 164px; background: #111; border: 1px solid rgba(255,255,255,.1);
+  border-radius: 12px; padding: 18px 12px; display: flex;
+  flex-direction: column; align-items: center; gap: 8px;
   cursor: pointer; transition: all .2s;
 }
 .slot-card.optional {
   border-style: dashed; border-color: rgba(255,255,255,.12);
-  padding: 14px 12px; width: 160px;
+  padding: 12px 10px; width: 136px;
 }
 .slot-card.optional.filled { border-style: solid; }
 .slot-clear {
@@ -83,21 +125,22 @@ const STYLE = `
   background: #1a1a1a; border-color: rgba(255,255,255,.25);
 }
 .slot-card.filled { border-color: rgba(255,255,255,.2); background: #141414; }
-.slot-card .slot-icon { font-size: 1.8rem; opacity: .3; }
-.slot-card .slot-label { color: rgba(255,255,255,.6); font-weight: 400; font-size: .82rem; letter-spacing: .04em; }
-.slot-card .slot-hint { color: rgba(255,255,255,.25); font-size: .7rem; text-align: center; line-height: 1.5; }
+.slot-card .slot-icon { font-size: 1.55rem; opacity: .3; }
+.slot-card .slot-label { color: rgba(255,255,255,.68); font-weight: 400; font-size: .8rem; letter-spacing: .03em; text-align: center; }
+.slot-card .slot-hint { color: rgba(255,255,255,.28); font-size: .67rem; text-align: center; line-height: 1.45; }
 .slot-card .preview {
-  width: 118px; height: 88px; object-fit: cover;
+  width: 112px; height: 82px; object-fit: cover;
   border-radius: 7px; display: none;
 }
+.slot-card.optional .preview { width: 96px; height: 70px; }
 .slot-card.filled .preview { display: block; }
 .slot-card.filled .slot-icon { display: none; }
 .slot-warnings { width: 100%; display: flex; flex-direction: column; gap: 3px; }
 .warn-item {
-  font-size: .66rem; color: rgba(255,200,100,.6);
-  padding: 3px 0; border-radius: 3px;
+  font-size: .65rem; color: rgba(255,200,100,.7);
+  padding: 2px 0; border-radius: 3px; text-align: center;
 }
-.warn-item.ok { color: rgba(100,200,130,.5); }
+.warn-item.ok { color: rgba(110,215,140,.75); }
 #reconstruct-btn {
   padding: 12px 44px; background: transparent;
   border: 1px solid rgba(255,255,255,.15); border-radius: 980px;
@@ -105,11 +148,11 @@ const STYLE = `
   cursor: pointer; opacity: .3; pointer-events: none; transition: all .25s;
   color: rgba(255,255,255,.5); text-transform: uppercase;
 }
-#reconstruct-btn.ready { opacity: 1; pointer-events: auto; border-color: rgba(255,255,255,.3); color: rgba(255,255,255,.85); }
-#reconstruct-btn.ready:hover { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.5); color: #fff; }
+#reconstruct-btn.ready { opacity: 1; pointer-events: auto; border-color: rgba(255,255,255,.32); color: rgba(255,255,255,.9); }
+#reconstruct-btn.ready:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.55); color: #fff; }
 #pose-warning {
-  min-height: 1em; color: rgba(255,180,80,.7); font-size: .72rem;
-  letter-spacing: .03em; text-align: center; max-width: 360px;
+  min-height: 1em; color: rgba(255,180,80,.75); font-size: .72rem;
+  letter-spacing: .02em; text-align: center; max-width: 460px;
 }
 #progress-overlay {
   position: fixed; inset: 0; background: rgba(0,0,0,.92);
@@ -123,9 +166,9 @@ const STYLE = `
   animation: spin .8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-#progress-step { color: rgba(255,255,255,.5); font-size: .82rem; font-family: system-ui; letter-spacing: .05em; }
-#progress-time { color: rgba(255,255,255,.25); font-size: .72rem; font-family: system-ui; }
-#progress-warnings { color: rgba(255,180,80,.5); font-size: .72rem; max-width: 320px; text-align: center; }
+#progress-step { color: rgba(255,255,255,.55); font-size: .82rem; font-family: system-ui; letter-spacing: .05em; }
+#progress-time { color: rgba(255,255,255,.28); font-size: .72rem; font-family: system-ui; }
+#progress-warnings { color: rgba(255,180,80,.65); font-size: .72rem; max-width: 340px; text-align: center; }
 #progress-close {
   display: none; padding: 9px 28px; background: transparent;
   border: 1px solid rgba(255,255,255,.3); border-radius: 980px;
@@ -135,16 +178,16 @@ const STYLE = `
 #progress-close:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.55); color: #fff; }
 `
 
-// Her yuva için kabul edilen baş açısı (yaw, derece).
-// Sunucu ideal aralığı daha dar tutar (ön ±12°, çapraz 25-65°); burada hafif sınır
-// sapmalarına uyarı ile izin verilir, çok yanlış açı (ör. ön yuvada yan yüz, ters çapraz)
-// kesinlikle engellenir.
+// Geniş açı toleransları: ince derece farklarıyla kullanıcıyı uğraştırmaz,
+// yalnızca yüz bulunamayan veya tamamen ters yöndeki fotoğrafları engeller.
 const ALLOWED_YAW = {
-  front:   [-20, 20],
-  right45: [15, 75],
-  left45:  [-75, -15],
-  right90: [40, 115],
-  left90:  [-115, -40],
+  front:   [-35, 35],
+  right45: [5, 85],
+  left45:  [-85, -5],
+  right90: [25, 120],
+  left90:  [-120, -25],
+  up:      [-60, 60],
+  down:    [-60, 60],
 }
 
 function isAngleAcceptable(slotId, data) {
@@ -153,12 +196,28 @@ function isAngleAcceptable(slotId, data) {
     const range = ALLOWED_YAW[slotId]
     if (range) return data.yaw >= range[0] && data.yaw <= range[1]
   }
-  return data.slot_detected === slotId
+  return true
+}
+
+function filterWarnings(slot, rawWarnings, accepted) {
+  if (!accepted) return rawWarnings
+  return rawWarnings.filter(w => {
+    if (
+      w.includes('gibi görünüyor') ||
+      w.includes('beklenen pozlardan farklı') ||
+      w.includes('ara bölgede') ||
+      w.includes('hafif dönük')
+    ) {
+      return false
+    }
+    if (slot.allowPitch && w.includes('yukarı veya aşağı eğik')) {
+      return false
+    }
+    return true
+  })
 }
 
 export function buildUploadScreen(onReady) {
-  // onReady(formData, files) çağrılır, { model_url, anchors, seconds, warnings } döner
-
   const style = document.createElement('style')
   style.textContent = STYLE
   document.head.appendChild(style)
@@ -168,7 +227,23 @@ export function buildUploadScreen(onReady) {
 
   const title = document.createElement('h1')
   title.textContent = 'Fotoğraftan 3D Burun Simülasyonu'
-  screen.appendChild(title)
+
+  // Mod seçici: Fotoğraf Yükle | Kamerayla Tara (Face ID)
+  const modeTabs = document.createElement('div')
+  modeTabs.className = 'mode-tabs'
+  const tabFiles = document.createElement('button')
+  tabFiles.type = 'button'
+  tabFiles.className = 'mode-tab active'
+  tabFiles.textContent = 'Fotoğraf Yükle'
+  const tabCam = document.createElement('button')
+  tabCam.type = 'button'
+  tabCam.className = 'mode-tab'
+  tabCam.textContent = 'Kamerayla Tara'
+  modeTabs.append(tabFiles, tabCam)
+
+  // Dosya yükleme paneli
+  const filesPanel = document.createElement('div')
+  filesPanel.id = 'files-panel'
 
   const slotRow = document.createElement('div')
   slotRow.id = 'slot-row'
@@ -176,7 +251,7 @@ export function buildUploadScreen(onReady) {
 
   const optHeading = document.createElement('div')
   optHeading.className = 'optional-heading'
-  optHeading.textContent = 'İsteğe bağlı yan açı (55–75°, kulak ve yan kafa için)'
+  optHeading.textContent = 'İsteğe bağlı ek açılar (kulak, saç ve burun altı için)'
 
   const optRow = document.createElement('div')
   optRow.id = 'optional-slot-row'
@@ -185,8 +260,8 @@ export function buildUploadScreen(onReady) {
   const fileMap = {}       // slotId -> File
   const stateMap = {}      // slotId -> 'pending' | 'ok' | 'invalid' | 'offline'
   const reasonMap = {}     // slotId -> 'wrong' | 'noface' | 'error' | null
-  const checkSeq = {}      // slotId -> son istek numarası (eski yanıtları yoksay)
-  const cards = {}
+  const checkSeq = {}      // slotId -> son istek numarası
+  const cards = {}         // slotId -> { card, preview, warnings }
 
   function createSlotCard(slot) {
     const card = document.createElement('div')
@@ -222,42 +297,89 @@ export function buildUploadScreen(onReady) {
       clearBtn.textContent = '×'
       clearBtn.addEventListener('click', e => {
         e.stopPropagation()
-        clearSlot(slot.id, preview, warnings, card)
+        clearSlot(slot.id)
       })
       card.appendChild(clearBtn)
     }
 
-    // Gizli file input
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = 'image/*,.heic,.heif'
     input.style.display = 'none'
     card.appendChild(input)
 
-    // Tıklama
     card.addEventListener('click', () => input.click())
-
-    // Drag & drop
     card.addEventListener('dragover', e => { e.preventDefault(); card.classList.add('drag-over') })
     card.addEventListener('dragleave', () => card.classList.remove('drag-over'))
     card.addEventListener('drop', e => {
       e.preventDefault()
       card.classList.remove('drag-over')
       const file = e.dataTransfer.files[0]
-      if (file) handleFile(slot.id, file, preview, warnings, card)
+      if (file) handleFile(slot, file)
     })
 
     input.addEventListener('change', () => {
-      if (input.files[0]) handleFile(slot.id, input.files[0], preview, warnings, card)
+      if (input.files[0]) handleFile(slot, input.files[0])
       input.value = ''
     })
 
-    cards[slot.id] = { card, warnings }
+    cards[slot.id] = { card, preview, warnings, slot }
     return card
   }
 
   REQUIRED_SLOTS.forEach(slot => slotRow.appendChild(createSlotCard(slot)))
   OPTIONAL_SLOTS.forEach(slot => optRow.appendChild(createSlotCard(slot)))
+  filesPanel.append(slotRow, optHeading, optRow)
+
+  // Face ID kamera tarama paneli
+  const faceId = buildFaceIdCapture({
+    onCapture: (slotId, file, checkData) => {
+      const entry = cards[slotId]
+      if (!entry) return
+      fileMap[slotId] = file
+      entry.card.classList.add('filled')
+      entry.preview.src = URL.createObjectURL(file)
+      entry.warnings.innerHTML = ''
+      if (checkData && checkData.ok) {
+        stateMap[slotId] = 'ok'
+        reasonMap[slotId] = null
+        const deg = typeof checkData.yaw === 'number' ? ` (${Math.abs(checkData.yaw).toFixed(0)}°)` : ''
+        addWarn(entry.warnings, `Kameradan yakalandı${deg}`, true)
+        updateBtn()
+      } else {
+        // Manuel yakalama veya çevrimdışı durum: normal kontrolü çalıştır
+        stateMap[slotId] = 'pending'
+        reasonMap[slotId] = null
+        const seq = (checkSeq[slotId] ?? 0) + 1
+        checkSeq[slotId] = seq
+        updateBtn()
+        checkSlot(entry.slot, file, entry.warnings, seq)
+      }
+    },
+    onResetAll: () => {
+      REQUIRED_SLOTS.forEach(s => clearSlot(s.id))
+    },
+  })
+
+  function setMode(mode) {
+    const isCam = mode === 'camera'
+    tabFiles.classList.toggle('active', !isCam)
+    tabCam.classList.toggle('active', isCam)
+    filesPanel.classList.toggle('hidden', isCam)
+    if (isCam) {
+      const validIds = REQUIRED_SLOTS.filter(s => fileMap[s.id] && stateMap[s.id] === 'ok').map(s => s.id)
+      const previews = Object.fromEntries(
+        validIds.map(id => [id, cards[id]?.preview?.src || ''])
+      )
+      faceId.syncFromExternal(validIds, previews)
+      faceId.start()
+    } else {
+      faceId.stop()
+    }
+  }
+
+  tabFiles.addEventListener('click', () => setMode('files'))
+  tabCam.addEventListener('click', () => setMode('camera'))
 
   const btn = document.createElement('button')
   btn.id = 'reconstruct-btn'
@@ -266,7 +388,7 @@ export function buildUploadScreen(onReady) {
   const poseWarning = document.createElement('div')
   poseWarning.id = 'pose-warning'
 
-  screen.append(slotRow, optHeading, optRow, btn, poseWarning)
+  screen.append(title, modeTabs, filesPanel, faceId.panel, btn, poseWarning)
   document.body.appendChild(screen)
 
   // İlerleme overlay
@@ -286,33 +408,39 @@ export function buildUploadScreen(onReady) {
   closeBtn.textContent = 'Geri Dön'
   closeBtn.addEventListener('click', () => {
     overlay.classList.remove('visible')
+    setMode('files')
     updateBtn()
   })
   overlay.append(spinner, stepEl, timeEl, warnEl, closeBtn)
   document.body.appendChild(overlay)
 
   // --- Yardımcılar ---
-  function handleFile(slotId, file, preview, warningsEl, card) {
-    fileMap[slotId] = file
-    stateMap[slotId] = 'pending'
-    reasonMap[slotId] = null
-    const seq = (checkSeq[slotId] ?? 0) + 1
-    checkSeq[slotId] = seq
-    card.classList.add('filled')
-    preview.src = URL.createObjectURL(file)
-    warningsEl.innerHTML = ''
+  function handleFile(slot, file) {
+    const entry = cards[slot.id]
+    if (!entry) return
+    fileMap[slot.id] = file
+    stateMap[slot.id] = 'pending'
+    reasonMap[slot.id] = null
+    const seq = (checkSeq[slot.id] ?? 0) + 1
+    checkSeq[slot.id] = seq
+    entry.card.classList.add('filled')
+    entry.preview.src = URL.createObjectURL(file)
+    entry.warnings.innerHTML = ''
     updateBtn()
-    checkSlot(slotId, file, warningsEl, seq)
+    checkSlot(slot, file, entry.warnings, seq)
   }
 
-  function clearSlot(slotId, preview, warningsEl, card) {
+  function clearSlot(slotId) {
+    const entry = cards[slotId]
     delete fileMap[slotId]
     delete stateMap[slotId]
     delete reasonMap[slotId]
     checkSeq[slotId] = (checkSeq[slotId] ?? 0) + 1
-    card.classList.remove('filled')
-    preview.removeAttribute('src')
-    warningsEl.innerHTML = ''
+    if (entry) {
+      entry.card.classList.remove('filled')
+      entry.preview.removeAttribute('src')
+      entry.warnings.innerHTML = ''
+    }
     updateBtn()
   }
 
@@ -329,27 +457,27 @@ export function buildUploadScreen(onReady) {
       poseWarning.textContent = 'Fotoğraflar kontrol ediliyor…'
       return
     }
-    // Yalnız zorunlu 3 yuva butonu kilitleyebilir; isteğe bağlı yan kartlar asla kilitlemez.
+    // Yalnız zorunlu 3 yuva butonu kilitleyebilir; isteğe bağlı ek açılar asla kilitlemez.
     const wrong = REQUIRED_SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] === 'wrong')
     const bad = REQUIRED_SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] !== 'wrong')
     if (wrong.length || bad.length) {
       btn.classList.remove('ready')
       const parts = []
       if (wrong.length) {
-        parts.push('Yanlış açı: ' + wrong.map(s => s.label).join(', '))
+        parts.push('Ters/yanlış yön: ' + wrong.map(s => s.label).join(', '))
       }
       if (bad.length) {
-        parts.push('Geçersiz fotoğraf: ' + bad.map(s => s.label).join(', '))
+        parts.push('Yüz algılanmadı: ' + bad.map(s => s.label).join(', '))
       }
-      poseWarning.textContent = parts.join(' · ') + ' — doğru açıdan fotoğraf yükleyin.'
+      poseWarning.textContent = parts.join(' · ') + ' — lütfen uygun fotoğraf seçin.'
       return
     }
     btn.classList.add('ready')
     const skippedOpt = OPTIONAL_SLOTS.filter(s => fileMap[s.id] && stateMap[s.id] === 'invalid')
     if (skippedOpt.length) {
       poseWarning.textContent =
-        'Atlanacak isteğe bağlı fotoğraf: ' + skippedOpt.map(s => s.label).join(', ') +
-        ' — 3 zorunlu fotoğrafla devam edebilirsiniz.'
+        'Atlanacak ek fotoğraf: ' + skippedOpt.map(s => s.label).join(', ') +
+        ' — diğer fotoğraflarla devam edebilirsiniz.'
     } else if (filledSlots.some(s => stateMap[s.id] === 'offline')) {
       poseWarning.textContent = 'Sunucu kontrolü yapılamadı, devam edebilirsiniz.'
     } else {
@@ -357,11 +485,12 @@ export function buildUploadScreen(onReady) {
     }
   }
 
-  async function checkSlot(slotId, file, warningsEl, seq) {
+  async function checkSlot(slot, file, warningsEl, seq) {
+    const slotId = slot.id
     try {
       const fd = new FormData()
       fd.append('image', file)
-      fd.append('slot', slotId)
+      fd.append('slot', slot.checkSlot)
       const res = await fetch('/api/check', { method: 'POST', body: fd })
       if (checkSeq[slotId] !== seq) return
 
@@ -383,34 +512,29 @@ export function buildUploadScreen(onReady) {
       reasonMap[slotId] = accepted ? null : (data.ok ? 'wrong' : 'noface')
 
       warningsEl.innerHTML = ''
-      const isOptional = OPTIONAL_SLOTS.some(s => s.id === slotId)
       const rawWarnings = Array.isArray(data.warnings) ? data.warnings : []
-      // İsteğe bağlı yan kartta 40°-65° arası fotoğraf sunucuda "çapraz gibi görünüyor"
-      // uyarısı üretir; kabul edilen yan açıda bu yanıltıcı yuva uyarısını gizle.
-      const serverWarnings = (isOptional && accepted)
-        ? rawWarnings.filter(w => !w.includes('gibi görünüyor') && !w.includes('beklenen pozlardan farklı'))
-        : rawWarnings
+      const visibleWarnings = filterWarnings(slot, rawWarnings, accepted)
 
-      if (data.ok && accepted && serverWarnings.length === 0) {
+      if (data.ok && accepted) {
         const deg = typeof data.yaw === 'number' ? ` (${Math.abs(data.yaw).toFixed(0)}°)` : ''
         addWarn(warningsEl, `Fotoğraf uygun${deg}`, true)
       }
-      serverWarnings.forEach(w => addWarn(warningsEl, w, false))
+      visibleWarnings.forEach(w => addWarn(warningsEl, w, false))
 
-      if (!data.ok && isOptional) {
-        addWarn(warningsEl, 'Tam 90° algılanmaz; 55–75° deneyin ya da olmadan devam edin', false)
+      if (!data.ok && slot.optional) {
+        addWarn(warningsEl, 'Yüz algılanmadı; daha hafif açı deneyin ya da olmadan devam edin', false)
       } else if (data.ok && !accepted) {
+        const deg = typeof data.yaw === 'number' ? `${data.yaw.toFixed(0)}°` : 'belirsiz'
         const extra = data.slot_detected && data.slot_detected !== slotId
-          ? `Bu fotoğraf "${labelOf(data.slot_detected)}" gibi görünüyor`
-          : `Baş açısı bu alan için çok farklı (${typeof data.yaw === 'number' ? `${data.yaw.toFixed(0)}°` : 'belirsiz'})`
-        if (!serverWarnings.some(w => w.includes('gibi görünüyor'))) {
+          ? `Bu fotoğraf "${labelOf(data.slot_detected)}" yönünde (${deg})`
+          : `Yön bu alanla ters (${deg})`
+        if (!visibleWarnings.some(w => w.includes('gibi görünüyor'))) {
           addWarn(warningsEl, extra, false)
         }
       }
       updateBtn()
     } catch {
       if (checkSeq[slotId] !== seq) return
-      // Sunucu henüz çalışmıyor; kontrolü kilitleme
       stateMap[slotId] = 'offline'
       reasonMap[slotId] = null
       updateBtn()
@@ -442,6 +566,7 @@ export function buildUploadScreen(onReady) {
 
   // --- Reconstruct ---
   btn.addEventListener('click', async () => {
+    faceId.stop()
     btn.classList.remove('ready')
     overlay.classList.add('visible')
     spinner.style.display = ''
