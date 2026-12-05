@@ -284,10 +284,10 @@ class Reconstructor:
                 for c in fit.cams
             }
             sil_masks = {v: mc["sil"] for v, mc in mask_caches.items()}
-            # 52 yoğun dış-burun noktası + Huber korumalı yan profil silüeti (kemer ve uç pürüzsüz otursun)
+            # 52 yoğun dış-burun noktası + tam çözünürlüklü RGB yan profil silüeti (kemer ve uç otursun)
             refined = refine_nose(
                 self.fitter, fit, observations,
-                lam_l=0.55, sil_masks=sil_masks, lam_sil=0.15,
+                sil_masks=sil_masks, images=images,
             )
             nose_seconds = perf_counter() - started
             if np.isfinite(refined.verts).all():

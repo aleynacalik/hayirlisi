@@ -111,7 +111,7 @@ function range(start, end) {
   return out
 }
 
-// 5 ana rehberli yön + 2 bonus derin yan açı:
+// 7 rehberli yön (Ön + Çaprazlar + Burun Profili için ~60° Yanlar + Yukarı/Aşağı):
 // - yaw + = sağ yanak kameraya dönük (aynalı ekranda burun sola döner -> sol yay)
 // - yaw - = sol yanak kameraya dönük (aynalı ekranda burun sağa döner -> sağ yay)
 // - pitch - = çene yukarı (yukarı bakış -> burun altı görünür -> 'down' kamerası, üst yay)
@@ -125,15 +125,27 @@ const MAIN_TARGETS = [
   },
   {
     id: 'right45', label: 'Sağ Çapraz', dir: '← Başınızı sola çevirin',
-    idealYaw: 40, idealPitch: 0,
-    match: (yaw, pitch) => yaw >= 18 && yaw <= 56 && Math.abs(pitch) <= 18,
-    ticks: range(31, 42),
+    idealYaw: 38, idealPitch: 0,
+    match: (yaw, pitch) => yaw >= 18 && yaw < 52 && Math.abs(pitch) <= 18,
+    ticks: range(31, 36),
+  },
+  {
+    id: 'right90', label: 'Sağ Profil', dir: '⇐ Biraz daha sola (burun profili)',
+    idealYaw: 62, idealPitch: 0,
+    match: (yaw, pitch) => yaw >= 52 && yaw <= 85 && Math.abs(pitch) <= 22,
+    ticks: range(36, 42),
   },
   {
     id: 'left45', label: 'Sol Çapraz', dir: '→ Başınızı sağa çevirin',
-    idealYaw: -40, idealPitch: 0,
-    match: (yaw, pitch) => yaw <= -18 && yaw >= -56 && Math.abs(pitch) <= 18,
-    ticks: range(6, 17),
+    idealYaw: -38, idealPitch: 0,
+    match: (yaw, pitch) => yaw <= -18 && yaw > -52 && Math.abs(pitch) <= 18,
+    ticks: range(6, 11),
+  },
+  {
+    id: 'left90', label: 'Sol Profil', dir: '⇒ Biraz daha sağa (burun profili)',
+    idealYaw: -62, idealPitch: 0,
+    match: (yaw, pitch) => yaw <= -52 && yaw >= -85 && Math.abs(pitch) <= 22,
+    ticks: range(11, 17),
   },
   {
     id: 'down', label: 'Yukarı Bakış', dir: '↑ Çenenizi hafif yukarı kaldırın',
@@ -149,21 +161,9 @@ const MAIN_TARGETS = [
   },
 ]
 
-// Kullanıcı başını biraz daha fazla çevirirse kulak/yan kafa için ek yan kareler de otomatik toplanır
-const BONUS_TARGETS = [
-  {
-    id: 'right90', label: 'Sağ Yan',
-    idealYaw: 64, idealPitch: 0,
-    match: (yaw, pitch) => yaw > 54 && yaw <= 85 && Math.abs(pitch) <= 22,
-  },
-  {
-    id: 'left90', label: 'Sol Yan',
-    idealYaw: -64, idealPitch: 0,
-    match: (yaw, pitch) => yaw < -54 && yaw >= -85 && Math.abs(pitch) <= 22,
-  },
-]
+const BONUS_TARGETS = []
 
-const ALL_TARGETS = [...MAIN_TARGETS, ...BONUS_TARGETS]
+const ALL_TARGETS = MAIN_TARGETS
 
 export function buildFaceIdCapture({ onCapture, onResetAll }) {
   const style = document.createElement('style')
@@ -302,12 +302,13 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
   }
 
   function updatePrompt() {
+    const total = MAIN_TARGETS.length
     const doneMain = MAIN_TARGETS.filter(t => captured[t.id]).length
     const coreReady = Boolean(captured.front && captured.right45 && captured.left45)
     const next = nextMissingMain()
 
     if (!next) {
-      dirHint.textContent = '✓ 5/5 açı tamamlandı'
+      dirHint.textContent = `✓ ${total}/${total} açı tamamlandı`
       promptEl.textContent = '✓ Tüm açılar tarandı — en net kareler seçildi'
       subEl.textContent = 'Aşağıdaki "3D Model Oluştur" butonuna basabilirsiniz'
       manualBtn.disabled = true
@@ -320,12 +321,17 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
       subEl.textContent = 'Nötr ifade, yüzünüz dairenin ortasında olsun'
     } else if (!coreReady) {
       promptEl.textContent = 'Başınızı yavaşça sağa ve sola çevirin'
-      subEl.textContent = `${doneMain}/5 açı tamamlandı · çevirdikçe en net kareler otomatik seçilir`
+      subEl.textContent = `${doneMain}/${total} açı tamamlandı · çevirdikçe en net kareler otomatik seçilir`
+    } else if (next.id === 'right90' || next.id === 'left90') {
+      promptEl.textContent = next.id === 'right90'
+        ? 'Burun kemeri ve profili için biraz daha sola çevirin (~60°)'
+        : 'Burun kemeri ve profili için biraz daha sağa çevirin (~60°)'
+      subEl.textContent = `${doneMain}/${total} açı hazır · yan profil burun kemerini çok daha net yakalar`
     } else {
       promptEl.textContent = next.id === 'down'
         ? 'Şimdi çenenizi hafif yukarı kaldırın (isteğe bağlı)'
         : 'Şimdi çenenizi hafif aşağı eğin (isteğe bağlı)'
-      subEl.textContent = `${doneMain}/5 açı hazır · dilerseniz şimdi "3D Model Oluştur"a basabilirsiniz`
+      subEl.textContent = `${doneMain}/${total} açı hazır · dilerseniz şimdi "3D Model Oluştur"a basabilirsiniz`
     }
   }
 
@@ -452,9 +458,7 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
       const pitch = typeof data.pitch === 'number' ? data.pitch : 0
       const dist = evaluateDistance(data)
       const doneMain = MAIN_TARGETS.filter(t => captured[t.id]).length
-      const bonusDone = BONUS_TARGETS.filter(t => captured[t.id]).length
-      const extraTxt = bonusDone ? ` (+${bonusDone} yan)` : ''
-      yawPill.textContent = `${scannedFrames} kare · ${doneMain}/5 açı${extraTxt}`
+      yawPill.textContent = `${scannedFrames} kare · ${doneMain}/${MAIN_TARGETS.length} açı`
       updateRing(yaw, pitch)
 
       if (!dist.ok) return
