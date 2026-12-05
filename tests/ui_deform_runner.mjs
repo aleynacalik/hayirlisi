@@ -10,8 +10,9 @@ import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const { bindFlameTools, applyDeformations } = await import(
-  pathToFileURL(resolve(here, '..', 'web', 'src', 'deform.js')).href)
+// DEFORM_JS ortam değişkeni: önerilen bir düzeltmeyi (geçici kopya) K3'ün dosyasına dokunmadan ölçmek için.
+const deformPath = process.env.DEFORM_JS ? resolve(process.env.DEFORM_JS) : resolve(here, '..', 'web', 'src', 'deform.js')
+const { bindFlameTools, applyDeformations } = await import(pathToFileURL(deformPath).href)
 
 const [inPath, outPath] = process.argv.slice(2)
 const job = JSON.parse(readFileSync(inPath, 'utf-8'))

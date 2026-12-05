@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -244,6 +245,13 @@ def _side(base: np.ndarray) -> np.ndarray:
     return s
 
 
+def _rsign(name: str) -> float:
+    """tip_rotation yönü ekip kararı bekliyor. Sağ el kuralında (X ekseni) pozitif açı burun ucunu AŞAĞI indirir.
+    TIP_ROTATION_SIGN=1  : kaydırıcı +15 = sağ el kuralı (bugünkü arayüz, uç iner)
+    TIP_ROTATION_SIGN=-1 : kaydırıcı +15 = uç KALKAR ("kalkıklık" etiketine uygun); arayüz açıyı tersine uygulamalı."""
+    return float(os.environ.get("TIP_ROTATION_SIGN", "1")) if name == "tip_rotation" else 1.0
+
+
 def ref_offset(tool: Tool, value: float, base: np.ndarray) -> np.ndarray:
     """PLAN 1.6'daki araç tanımı: köşe başına beklenen yer değiştirme (metre)."""
     off = np.zeros_like(base)
@@ -257,7 +265,7 @@ def ref_offset(tool: Tool, value: float, base: np.ndarray) -> np.ndarray:
         m = tool.W > 0
         p = base[tool.pivot]
         r = base[m] - p
-        off[m] = _rotate(r, tool.axis, np.radians(value) * tool.W[m]) - r
+        off[m] = _rotate(r, tool.axis, np.radians(value * _rsign(tool.name)) * tool.W[m]) - r
     return off
 
 
@@ -332,8 +340,9 @@ def run_check(base_p: Path, edited_p: Path, changes_p: Path, regions_p: Path,
         if per is None or not len(per):
             row["notes"].append("ölçülebilecek tam ağırlıklı köşe yok")
         else:
-            row["measured"] = float(per.mean())
-            row["max_err"] = float(np.abs(per - v).max())
+            sg = _rsign(n)                       # ölçülen açı = sg · kaydırıcı (yalnız tip_rotation için -1 olabilir)
+            row["measured"] = float(per.mean() * sg)
+            row["max_err"] = float(np.abs(per - v * sg).max())
             if row["max_err"] > tol:
                 row["notes"].append(f"kaydırıcı ile ölçülen arasında fark > {tol} {t.unit}")
 
