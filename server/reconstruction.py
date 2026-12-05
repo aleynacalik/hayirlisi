@@ -17,6 +17,7 @@ from texture.glb import read_glb, write_glb
 from texture.make_flame_template import build_template
 from texture.occlusion import apply_occlusion, shade_factor, vertex_openness
 from texture.project import TexelMap, blend_textures
+from texture.tshirt import TShirtOverlay
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -209,6 +210,8 @@ class Reconstructor:
             raise ValueError("UV şablonu FLAME topolojisiyle uyuşmuyor. Şablonu yeniden üretin.")
         with np.load(atlas_path, allow_pickle=False) as data:
             self.atlas = TexelMap(data["triangle"], data["barycentric"])
+        canon_verts = self.fitter.flame.template.detach().cpu().numpy().astype(np.float32)[self.flame_idx]
+        self.tshirt = TShirtOverlay.build(self.atlas, self.faces, canon_verts)
 
     def check(self, file, slot):
         from geometry.photo_check import check_photo
@@ -309,6 +312,8 @@ class Reconstructor:
             raise BadPhoto("Fotoğraflar modele yansıtılamadı. Yüzü kadrajın ortasına alıp tekrar deneyin.")
         # Fotoğrafta görünmeyen kafa tepesi, arkası ve enseyi 3D saç dokusuyla yumuşakça tamamla.
         texture = fill_head(texture, visible, verts=verts, faces=self.faces, atlas=self.atlas)
+        # Kalıp modelin boyun altı ve omuz kısmına her örnekte sabit siyah bisiklet yaka tişört giydir.
+        texture = self.tshirt.apply(texture)
         # Burun deliğinin içi fotoğraflarda görünmez; ten rengiyle dolup ışıkta parlamasın.
         nose_region = np.zeros(len(fit.verts), bool)
         nose_region[nose_mask(fit.verts.astype(np.float64))[0]] = True
