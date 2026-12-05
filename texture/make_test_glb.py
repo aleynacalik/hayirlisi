@@ -5,6 +5,7 @@ Gercek kafayla ayni sozlesmeyi dener: metre, CCW, dikiste kopya koseler,
 
 Calistir (repo kokunden):
     .venv\\Scripts\\python -m texture.make_test_glb [--out yol.glb]
+    .venv\\Scripts\\python -m texture.make_test_glb --projected [--texel-map texel_map.npz]
 """
 from __future__ import annotations
 
@@ -17,9 +18,11 @@ import cv2
 import numpy as np
 
 from texture.glb import read_glb, write_glb
+from texture.project import build_texel_map, project_texture
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = REPO / "texture" / "sample" / "sphere_checker.glb"
+PROJECTED_OUT = REPO / "outputs" / "texture-demo" / "sphere_projected.glb"
 
 
 def make_uv_sphere(radius: float = 0.09, n_lat: int = 48, n_lon: int = 64):
@@ -56,12 +59,15 @@ def make_uv_sphere(radius: float = 0.09, n_lat: int = 48, n_lon: int = 64):
     return verts, faces, uv, flame_idx
 
 
-def make_checker(size: int = 2048, cell: int = 128) -> np.ndarray:
-    """RGB uint8 damali desen + yon etiketleri (UV yonu ve cevirme hatasi gorulsun)."""
+def make_checker(size: int = 2048, cell: int = 128, *, labels: bool = True) -> np.ndarray:
+    """RGB uint8 damalı desen. Yön etiketleri yalnızca kürenin UV düzenine uyar."""
     yy, xx = np.mgrid[0:size, 0:size]
     odd = ((yy // cell) + (xx // cell)) % 2
     img = np.where(odd[..., None] == 0, np.array([235, 235, 235]), np.array([70, 110, 160]))
     img = img.astype(np.uint8)
+    if not labels:
+        return img
+
     font = cv2.FONT_HERSHEY_SIMPLEX
 
     def label(text, u, v, color):
@@ -133,12 +139,66 @@ def build(out: Path = DEFAULT_OUT) -> dict:
     return r
 
 
+def build_projected(out: Path, atlas_path: Path | None = None) -> dict:
+    """Yapay görüntüyü küreye yansıtır, yönü ve arka yüzü GLB üzerinden kontrol eder."""
+    verts, faces, uv, flame_idx = make_uv_sphere()
+    upper_left, upper_right = (220, 45, 25), (35, 175, 70)
+    lower_left, lower_right = (45, 90, 210), (205, 140, 50)
+    image = np.empty((512, 512, 3), dtype=np.uint8)
+    image[:256, :256] = upper_left
+    image[:256, 256:] = upper_right
+    image[256:, :256] = lower_left
+    image[256:, 256:] = lower_right
+    fallback = (128, 128, 128)
+
+    start = time.perf_counter()
+    atlas = build_texel_map(faces, uv)
+    atlas_seconds = time.perf_counter() - start
+    start = time.perf_counter()
+    texture, visible = project_texture(
+        verts, faces, atlas, image, rotation=np.eye(3), scale=2300,
+        offset=(255.5, 255.5), flame_idx=flame_idx, fallback_color=fallback,
+    )
+    projection_seconds = time.perf_counter() - start
+    write_glb(out, verts, faces, uv, texture, flame_idx)
+    stats = verify(out, verts, faces, uv, flame_idx, texture)
+    stored_texture = read_glb(out)["texture"]
+    size = visible.shape[0]
+    for u, v, color in ((0.375, 0.375, upper_left), (0.625, 0.375, upper_right),
+                        (0.375, 0.625, lower_left), (0.625, 0.625, lower_right)):
+        y, x = int(v * size), int(u * size)
+        assert visible[y, x], f"Ön yüzde teksel görünmüyor: {u}, {v}"
+        assert np.max(np.abs(stored_texture[y, x].astype(int) - color)) <= 5, (
+            f"Ön yüzde renk veya yön hatası: {u}, {v}"
+        )
+
+    # Kürenin dikişi arkada. Silüet sınırından uzaktaki arka bölgeler gri kalır.
+    for columns in (slice(0, size // 8), slice(7 * size // 8, size)):
+        rear = np.s_[size // 4:3 * size // 4, columns]
+        assert not visible[rear].any(), "Doku arka yüze taşmış"
+        assert np.all(stored_texture[rear] == fallback), "Arka yüz rengi değişmiş"
+
+    if atlas_path is not None:
+        atlas_path.parent.mkdir(parents=True, exist_ok=True)
+        with atlas_path.open("wb") as file:
+            np.savez_compressed(file, triangle=atlas.triangle, barycentric=atlas.barycentric)
+
+    stats.update(atlas_sn=round(atlas_seconds, 3), izdusum_sn=round(projection_seconds, 3),
+                 renklenen_teksel=int(visible.sum()))
+    return stats
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    out = ap.parse_args().out
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--projected", action="store_true", help="Yapay bir görüntüyü küreye yansıt")
+    ap.add_argument("--texel-map", type=Path, help="--projected ile UV eşlemesini NPZ olarak yaz")
+    args = ap.parse_args()
+    if args.texel_map is not None and not args.projected:
+        ap.error("--texel-map için --projected gerekli")
+    out = args.out or (PROJECTED_OUT if args.projected else DEFAULT_OUT)
     try:
-        r = build(out)
+        r = build_projected(out, args.texel_map) if args.projected else build(out)
     except AssertionError as e:
         print(f"HATA: dogrulama basarisiz: {e}")
         return 1
