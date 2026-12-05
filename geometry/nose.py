@@ -299,14 +299,24 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
             continue
 
         du_raw = offset_px - shift_line
-        # Telefon kamerasının burun ucundaki perspektif büyütmesini ve keskin kırılmaları yumuşakça dengele
-        du_smooth = gaussian_filter1d(du_raw, sigma=2.2, mode="nearest") * 0.66
-        max_du = max(5.0, 0.0050 * s)
+        # Burun sırtı birebir 888d73a ayarında (sigma=2.2, *0.66); yalnız burun ucu tepesinde baskılanma bir tık azaltılır
+        du_bridge = gaussian_filter1d(du_raw, sigma=2.2, mode="nearest") * 0.66
+        du_tip = gaussian_filter1d(du_raw, sigma=2.25, mode="nearest") * 0.80
+        w_tip = np.clip((v_rows - (v_tip - 0.20 * h_nose)) / max(0.20 * h_nose, 1e-6), 0.0, 1.0)
+        w_tip = w_tip * w_tip * (3.0 - 2.0 * w_tip)
+        du_smooth = (1.0 - w_tip) * du_bridge + w_tip * du_tip
+        max_du = max(6.0, 0.0060 * s)
         du_clean = np.clip(du_smooth, -max_du, max_du)
 
-        # Yalnız güvenilir burun profili satırlarını hedef olarak ekle
-        use_rows = np.flatnonzero(is_nose_row & (row_contrast >= 16.0) & (row_grad >= 8.0))
-        if len(use_rows) < 10:
+        # Yatay silüet hedeflerini burun ucu tepesinin hemen altında (~2 mm) bitir:
+        # alt yuvarlağı öne itip "kesik düz duvar + 90° köşe" yapmaz, uç tepesini de bastırmaz!
+        use_rows = np.flatnonzero(
+            is_nose_row
+            & (v_rows <= v_tip + 0.14 * max(v_sub - v_tip, 4.0))
+            & (row_contrast >= 16.0)
+            & (row_grad >= 8.0)
+        )
+        if len(use_rows) < 9:
             continue
 
         sil_cams.add(k)
