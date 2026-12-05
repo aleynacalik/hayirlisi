@@ -75,6 +75,12 @@ const FACEID_STYLE = `
 }
 .fid-btn:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.45); color: #fff; }
 .fid-btn:disabled { opacity: .35; pointer-events: none; }
+.fid-cam-select {
+  display: none; padding: 6px 12px; border-radius: 980px; font-size: .72rem;
+  background: #141414; border: 1px solid rgba(255,255,255,.2);
+  color: rgba(255,255,255,.82); cursor: pointer; max-width: 240px;
+}
+.fid-cam-select.visible { display: inline-block; }
 `
 
 const TOTAL_TICKS = 48
@@ -164,9 +170,12 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
     chipEls[t.id] = { chip, thumb }
   }
 
-  // Yardımcı butonlar (manuel çek + sıfırla)
+  // Yardımcı butonlar (kamera seçici + manuel çek + sıfırla)
   const actions = document.createElement('div')
   actions.className = 'fid-actions'
+  const camSelect = document.createElement('select')
+  camSelect.className = 'fid-cam-select'
+  camSelect.title = 'Kamera seç'
   const manualBtn = document.createElement('button')
   manualBtn.type = 'button'
   manualBtn.className = 'fid-btn'
@@ -175,7 +184,7 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
   resetBtn.type = 'button'
   resetBtn.className = 'fid-btn'
   resetBtn.textContent = 'Taramayı Sıfırla'
-  actions.append(manualBtn, resetBtn)
+  actions.append(camSelect, manualBtn, resetBtn)
 
   panel.append(stage, promptEl, subEl, chipsRow, actions)
 
@@ -321,6 +330,86 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
     if (timer) { clearInterval(timer); timer = null }
   }
 
+  const VIRTUAL_CAM_RE = /\b(obs|virtual|snap|manycam|camo|ndi|epoccam|mmhmm|loom)\b/i
+  const BUILTIN_CAM_RE = /(facetime|built-?in|macbook|integrated|hd camera|webcam)/i
+  let selectedDeviceId = null
+
+  function stopStream() {
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop())
+      stream = null
+    }
+    video.srcObject = null
+  }
+
+  async function openCamera(deviceId = null) {
+    stopStream()
+    const videoConstraint = deviceId
+      ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
+    const nextStream = await navigator.mediaDevices.getUserMedia({
+      video: videoConstraint,
+      audio: false,
+    })
+    if (!active) {
+      nextStream.getTracks().forEach(t => t.stop())
+      return null
+    }
+    stream = nextStream
+    video.srcObject = stream
+    await video.play().catch(() => {})
+    return stream
+  }
+
+  async function refreshCameras() {
+    if (!navigator.mediaDevices?.enumerateDevices) return
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    const cams = devices.filter(d => d.kind === 'videoinput')
+    if (cams.length <= 1) {
+      camSelect.classList.remove('visible')
+      return
+    }
+
+    const activeTrack = stream?.getVideoTracks?.()[0]
+    const currentId = activeTrack?.getSettings?.().deviceId || ''
+    const currentLabel = activeTrack?.label || ''
+
+    // OBS / sanal kamera açıldıysa otomatik olarak gerçek (FaceTime / dahili) kameraya geç
+    if (!selectedDeviceId && VIRTUAL_CAM_RE.test(currentLabel)) {
+      const preferred =
+        cams.find(c => BUILTIN_CAM_RE.test(c.label) && !VIRTUAL_CAM_RE.test(c.label)) ||
+        cams.find(c => !VIRTUAL_CAM_RE.test(c.label))
+      if (preferred && preferred.deviceId !== currentId) {
+        selectedDeviceId = preferred.deviceId
+        await openCamera(preferred.deviceId)
+      }
+    }
+
+    const finalId = stream?.getVideoTracks?.()[0]?.getSettings?.().deviceId || selectedDeviceId || ''
+    camSelect.innerHTML = ''
+    cams.forEach((c, idx) => {
+      const opt = document.createElement('option')
+      opt.value = c.deviceId
+      opt.textContent = c.label || `Kamera ${idx + 1}`
+      if (c.deviceId === finalId) opt.selected = true
+      camSelect.appendChild(opt)
+    })
+    camSelect.classList.add('visible')
+  }
+
+  camSelect.addEventListener('change', async () => {
+    selectedDeviceId = camSelect.value || null
+    if (!active || !selectedDeviceId) return
+    try {
+      yawPill.textContent = 'Kamera değiştiriliyor…'
+      await openCamera(selectedDeviceId)
+      yawPill.textContent = 'Hazır'
+      updatePrompt()
+    } catch {
+      yawPill.textContent = 'Seçilen kamera açılamadı'
+    }
+  })
+
   async function start() {
     active = true
     panel.classList.add('active')
@@ -336,17 +425,9 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
     }
 
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      })
-      if (!active) {
-        stream.getTracks().forEach(t => t.stop())
-        stream = null
-        return
-      }
-      video.srcObject = stream
-      await video.play().catch(() => {})
+      const opened = await openCamera(selectedDeviceId)
+      if (!opened) return
+      await refreshCameras()
       yawPill.textContent = 'Hazır'
       updatePrompt()
       stopPolling()
@@ -362,11 +443,7 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
   function stop() {
     active = false
     stopPolling()
-    if (stream) {
-      stream.getTracks().forEach(t => t.stop())
-      stream = null
-    }
-    video.srcObject = null
+    stopStream()
     panel.classList.remove('active')
   }
 
