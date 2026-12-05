@@ -19,9 +19,9 @@ from .landmarks import yaw_deg
 REPO = Path(__file__).resolve().parents[1]
 NOSE_JSON = REPO / "contract" / "nose_regions.json"
 
-LAMBDA_L = 0.20
-LAMBDA_D = 0.005
-LAMBDA_SIL = 1.80
+LAMBDA_L = 0.27
+LAMBDA_D = 0.010
+LAMBDA_SIL = 1.15
 PX_SCALE = 10.0
 
 # Yan optik profil silüeti varken MediaPipe'ın kemeri düzleştiren burun sırtı ve üst yan duvar noktaları.
@@ -196,9 +196,9 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, sil_masks, ancho
                     d_bg = np.linalg.norm(strip - bg_ref[None, :], axis=1)
                     d_skin = np.linalg.norm(strip - skin_ref[None, :], axis=1)
                     bg_noise = float(np.median(d_bg[-5:]))
-                    bg_thresh = max(14.0, 2.8 * bg_noise, 0.30 * contrast)
-                    # Dıştan (arka plandan) içe doğru yürüyerek ilk gerçek ten/burun pikselini bul
-                    is_not_bg = (d_bg > bg_thresh) & ((d_skin < d_bg * 1.15) | (d_bg > 0.45 * contrast))
+                    bg_thresh = max(16.0, 3.0 * bg_noise, 0.48 * contrast)
+                    # Dıştan (arka plandan) içe doğru yürüyerek %50 gerçek ten/burun sınırını bul
+                    is_not_bg = (d_bg > bg_thresh) & ((d_skin < d_bg) | (d_bg > 0.58 * contrast))
                     if is_not_bg[:2].all() and not is_not_bg[-2:].any():
                         fg_rgb = np.flatnonzero(is_not_bg)
                         if len(fg_rgb):
@@ -307,7 +307,7 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
     if n_sil_pts >= 5:
         for k, y_abs in enumerate(yaws_abs):
             if y_abs >= 20.0:
-                lm_w[k, is_bridge] = 0.10
+                lm_w[k, is_bridge] = 0.25
 
     # Tek yan profilden çekilen silüetin yalnız bir yanak tarafını çekip burnu asimetrik
     # yapmaması için (D_y, D_z) üzerinde hafif simetri düzenleyicisi (D_x serbest kalır).
@@ -358,12 +358,12 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
             best = torch.argmax(sil_dir_t[:, None] * u_cross + valid_pad, dim=1, keepdim=True).detach()
             u_sil = u_cross.gather(1, best).squeeze(1)
             sil_err = torch.nn.functional.huber_loss(
-                u_sil / PX_SCALE, sil_tgt_t / PX_SCALE, delta=1.5, reduction="mean"
+                u_sil / PX_SCALE, sil_tgt_t / PX_SCALE, delta=1.0, reduction="mean"
             )
             loss = loss + lam_sil * sil_err
             if len(sym_a_t):
                 sym_err = (D[sym_a_t, 1:] - D[sym_b_t, 1:]).pow(2).sum(-1).mean()
-                loss = loss + 0.30 * sym_err
+                loss = loss + 0.22 * sym_err
         return loss, data
 
     opt = torch.optim.Adam([D], lr=0.2)

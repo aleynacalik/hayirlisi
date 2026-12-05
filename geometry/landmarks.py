@@ -60,12 +60,37 @@ class Detector:
             output_facial_transformation_matrixes=True,
         )
         self._lm = vision.FaceLandmarker.create_from_options(opts)
+        # 80°–90° tam yan profiller için düşük eşikli yedek dedektör (yalnız ana dedektör bulamazsa çalışır)
+        profile_opts = vision.FaceLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(task_path)),
+            running_mode=vision.RunningMode.IMAGE,
+            num_faces=2,
+            min_face_detection_confidence=0.15,
+            min_face_presence_confidence=0.15,
+            output_face_blendshapes=True,
+            output_facial_transformation_matrixes=True,
+        )
+        self._lm_profile = vision.FaceLandmarker.create_from_options(profile_opts)
+
+    def _run(self, landmarker, rgb):
+        img = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
+        return landmarker.detect(img)
 
     def detect(self, rgb):
         """-> None (yüz yok) veya dict: lm2d (478,2) px, lm3d (478,3) px (x,-y,-z yönü ham), blend, wh, n_faces."""
         h, w = rgb.shape[:2]
-        img = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
-        res = self._lm.detect(img)
+        pad_x = pad_y = 0
+        pw, ph = w, h
+        res = self._run(self._lm, rgb)
+        if not res.face_landmarks:
+            res = self._run(self._lm_profile, rgb)
+        if not res.face_landmarks:
+            # Kadraj kenarına yakın 85°–90° profiller için kenar payı ekleyip bir kez daha dene
+            pad_x = max(24, int(round(w * 0.14)))
+            pad_y = max(24, int(round(h * 0.14)))
+            padded = np.pad(rgb, ((pad_y, pad_y), (pad_x, pad_x), (0, 0)), mode="edge")
+            ph, pw = padded.shape[:2]
+            res = self._run(self._lm_profile, padded)
         if not res.face_landmarks:
             return None
         n_faces = len(res.face_landmarks)
@@ -79,9 +104,11 @@ class Detector:
                 areas.append((max(xs) - min(xs)) * (max(ys) - min(ys)))
             best = int(np.argmax(areas))
         pts = np.array([[p.x, p.y, p.z] for p in res.face_landmarks[best]], dtype=np.float64)
-        lm2d = pts[:, :2] * [w, h]
+        xs_px = pts[:, 0] * pw - pad_x
+        ys_px = pts[:, 1] * ph - pad_y
+        lm2d = np.stack([xs_px, ys_px], axis=1)
         # MediaPipe'ta z, x ile aynı ölçekte; küçük z = kameraya yakın
-        lm3d = np.stack([pts[:, 0] * w, -pts[:, 1] * h, -pts[:, 2] * w], axis=1)
+        lm3d = np.stack([xs_px, -ys_px, -pts[:, 2] * pw], axis=1)
         blend = {}
         if res.face_blendshapes and best < len(res.face_blendshapes):
             blend = {c.category_name: float(c.score) for c in res.face_blendshapes[best]}

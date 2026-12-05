@@ -130,9 +130,9 @@ const MAIN_TARGETS = [
     ticks: range(31, 36),
   },
   {
-    id: 'right90', label: 'Sağ Profil', dir: '⇐ Biraz daha sola (burun profili)',
-    idealYaw: 62, idealPitch: 0,
-    match: (yaw, pitch) => yaw >= 52 && yaw <= 85 && Math.abs(pitch) <= 22,
+    id: 'right90', label: 'Sağ Profil', dir: '⇐ Biraz daha sola (60°–90° profil)',
+    idealYaw: 68, idealPitch: 0,
+    match: (yaw, pitch) => yaw >= 52 && yaw <= 105 && Math.abs(pitch) <= 24,
     ticks: range(36, 42),
   },
   {
@@ -142,9 +142,9 @@ const MAIN_TARGETS = [
     ticks: range(6, 11),
   },
   {
-    id: 'left90', label: 'Sol Profil', dir: '⇒ Biraz daha sağa (burun profili)',
-    idealYaw: -62, idealPitch: 0,
-    match: (yaw, pitch) => yaw <= -52 && yaw >= -85 && Math.abs(pitch) <= 22,
+    id: 'left90', label: 'Sol Profil', dir: '⇒ Biraz daha sağa (60°–90° profil)',
+    idealYaw: -68, idealPitch: 0,
+    match: (yaw, pitch) => yaw <= -52 && yaw >= -105 && Math.abs(pitch) <= 24,
     ticks: range(11, 17),
   },
   {
