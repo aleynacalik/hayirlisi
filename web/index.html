@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Burun Simülasyonu</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #111; overflow: hidden; }
+    #app { display: block; width: 100vw; height: 100vh; }
+    #clock {
+      position: fixed; top: 12px; right: 16px;
+      color: #fff; font-family: monospace; font-size: 1.1rem;
+      background: rgba(0,0,0,.45); padding: 4px 10px; border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="app"></canvas>
+  <div id="clock"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
