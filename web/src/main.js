@@ -8,6 +8,7 @@ import { CameraAnimator, buildViewBar } from './views.js'
 import { CompareRenderer } from './compare.js'
 import { HistoryManager } from './history.js'
 import { exportJSON, exportGLB } from './export.js'
+import { exportPafta } from './pafta.js'
 import regions from '../../contract/nose_regions.json'
 
 // --- Renderer ---
@@ -146,6 +147,36 @@ const ACTION_STYLE = `
   pointer-events: none; opacity: 0; transition: opacity .3s; z-index: 80;
 }
 #toast.show { opacity: 1; }
+
+/* F18: Süre bilgi çubuğu */
+#timing-bar {
+  position: fixed; top: 0; left: 220px; right: 0;
+  background: rgba(10,10,25,.75); color: #667; font-size: .72rem;
+  font-family: monospace; padding: 4px 14px; display: none;
+  gap: 18px; flex-wrap: wrap; z-index: 50; backdrop-filter: blur(4px);
+}
+#timing-bar span { color: #8af; }
+
+/* F19: Mobil */
+@media (max-width: 700px) {
+  #tool-panel {
+    width: 100vw; height: auto; max-height: 42vh;
+    top: auto; bottom: 0; left: 0;
+    flex-direction: row; flex-wrap: wrap; gap: 8px;
+    padding: 10px 10px 8px;
+    border-top: 1px solid #334;
+  }
+  .tool-row { width: calc(50% - 8px); }
+  #panel-reset { width: 100%; margin-top: 4px; }
+  #action-bar { bottom: auto; top: 44px; right: 8px; }
+  #view-bar {
+    bottom: calc(42vh + 8px);
+    gap: 4px;
+  }
+  .view-btn { padding: 5px 8px; font-size: .72rem; }
+  #timing-bar { left: 0; font-size: .65rem; }
+  #clock { top: 6px; right: 8px; font-size: .9rem; }
+}
 `
 const actStyle = document.createElement('style')
 actStyle.textContent = ACTION_STYLE
@@ -185,10 +216,13 @@ exportJsonBtn.addEventListener('click', () => {
 const exportGlbBtn = _actBtn('GLB İndir')
 exportGlbBtn.addEventListener('click', () => exportGLB(currentModelUrl))
 
+const paftaBtn = _actBtn('Pafta İndir')
+paftaBtn.addEventListener('click', () => exportPafta(renderer, scene, camera, faceCenter))
+
 const newModelBtn = _actBtn('Yeni Model')
 newModelBtn.addEventListener('click', () => location.reload())
 
-actionBar.append(compareBtn, undoBtn, exportJsonBtn, exportGlbBtn, newModelBtn)
+actionBar.append(compareBtn, undoBtn, exportJsonBtn, exportGlbBtn, paftaBtn, newModelBtn)
 document.body.appendChild(actionBar)
 
 // --- Toast bildirimi ---
@@ -212,6 +246,20 @@ function _actBtn(label) {
 
 function updateUndoBtn() {
   undoBtn.disabled = !history.canUndo()
+}
+
+// --- F18: Timing bar ---
+const timingBar = document.createElement('div')
+timingBar.id = 'timing-bar'
+document.body.appendChild(timingBar)
+
+function showTiming(seconds) {
+  if (!seconds) return
+  const labels = { check: 'kontrol', fit: 'oturtma', nose: 'burun', texture: 'doku', glb: 'GLB', total: 'toplam' }
+  timingBar.innerHTML = Object.entries(seconds)
+    .map(([k, v]) => `${labels[k] ?? k}: <span>${v.toFixed(1)} sn</span>`)
+    .join(' · ')
+  timingBar.style.display = 'flex'
 }
 
 // --- Ctrl+Z kısayolu ---
@@ -254,6 +302,7 @@ buildUploadScreen((data) => {
   }
 
   // Sunucudan gelen süre ve uyarıları göster
+  showTiming(data?.seconds)
   if (data?.seconds?.total) {
     showToast(`Model hazır — ${data.seconds.total.toFixed(1)} sn`, 5000)
   } else {
