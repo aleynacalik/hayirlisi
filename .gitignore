@@ -24,3 +24,6 @@ web/dist/
 .DS_Store
 CLAUDE.local.md
 .env
+
+# FLAME embedding turevi (lisans belirsiz, herkes kendi uretir: geometry/make_mp2flame.py)
+contract/mp2flame.npz

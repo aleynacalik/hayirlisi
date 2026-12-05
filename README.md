@@ -16,7 +16,7 @@ Durum: **doğrulandı** = resmi sayfadan/paket meta verisinden okundu (5 Aralık
 | ⚠ FLAME 2023 **Open** | 3D kafa modeli (şekil/ifade uzayı) | 2023 Open | CC BY 4.0 | İzinli | Doğrulandı ([modellicense](https://flame.is.tue.mpg.de/modellicense.html)). Atıf, lisans bağlantısı ve değişiklik belirtme zorunlu. Pornografik, sahte, karalayıcı veya yanıltıcı içerikte kullanılamaz. Kayıt/giriş gerekir. Model dosyaları **repoya konmaz** (`assets/flame/`); herkes kendi hesabıyla indirir, repoda yalnız dönüştürme kodu (`geometry/convert_flame.py`) bulunur. Yapılan değişiklik: pkl, içerik değiştirilmeden düz numpy formatına (`flame.npz`) çevrildi. FLAME şablonundan türeyen çıktılar (ör. `template.glb`) atıfla repoda bulunabilir. FLAME 2017/2019/2020 ve standart 2023 yalnız ticari olmayan araştırma içindir, **kullanılmaz** |
 | ⚠ FLAME texture space (UV/doku dosyaları) | UV açma | | **CC BY-NC-SA 4.0** | **Yasak** | Doğrulandı ([texturelicense](https://flame.is.tue.mpg.de/texturelicense.html)). Ticari kullanım yok, türevler aynı lisansla. **Bu yüzden UV için `xatlas` kullanılması önerilir.** Open paketinin UV dosyası içerip içermediği ve lisansı ayrıca doğrulanmalı |
 | ⚠ FLAME masks (`FLAME_masks.pkl`) | Burun/yüz bölgesi köşe maskeleri | | **Belirtilmemiş** | ? | Model lisansı yalnız FLAME modellerini kapsıyor; maskeler listede yok (modellicense, datalicense okundu, 5 Aralık 2026). **Kullanılmaz, repoya girmez.** Burun köşeleri kendi çalışmamızla seçilir |
-| ⚠ FLAME MediaPipe landmark embedding | MediaPipe→FLAME nokta eşlemesi | | **Belirtilmemiş** | ? | Aynı durum: lisans metinlerinde adı geçmiyor. **Kullanılmaz.** Türev dosya (`contract/mp2flame.npz`) repodan çıkarılıp ICP ile kendimiz üretilecek |
+| ⚠ FLAME MediaPipe landmark embedding | MediaPipe→FLAME nokta eşlemesi | | **Belirtilmemiş** | ? | Aynı durum: lisans metinlerinde adı geçmiyor. Dosya **repoya girmez**; herkes FLAME sitesinden kendi hesabıyla indirir. Türev dosya `contract/mp2flame.npz` de repoda tutulmaz (`.gitignore`), herkes kendi makinesinde `geometry/make_mp2flame.py` ile üretir (komut aşağıda). Yalnız ticari olmayan hackathon kullanımı |
 | Three.js | 3D görüntüleme (web) | | MIT | Serbest | Bilinen |
 | FastAPI | Sunucu | | MIT | Serbest | Bilinen |
 | PyTorch | FLAME oturtma (optimizasyon) | 2.15.0 (CPU) | BSD-3-Clause ve ek bileşen lisansları (Apache-2.0, MIT, vb.) | Serbest | Doğrulandı (paket meta verisi) |
@@ -29,6 +29,15 @@ Durum: **doğrulandı** = resmi sayfadan/paket meta verisinden okundu (5 Aralık
 Tabloya eklenecekler: opencv-python, Pillow, Vite.
 
 Ücretli veya kapalı 3D üretim/rekonstrüksiyon API'si kullanılmaz (CLAUDE.md).
+
+## FLAME dosyalarının kurulumu (repoda yok)
+
+Her kişi FLAME'i [flame.is.tue.mpg.de](https://flame.is.tue.mpg.de) adresinden kendi hesabıyla indirir ve `assets/flame/` altına açar (Open modeli, masks gerekmez, MediaPipe embedding zip'i gerekir). Sonra:
+
+```
+python geometry/convert_flame.py <flame2023_Open.pkl> assets/flame/flame.npz
+python geometry/make_mp2flame.py <mediapipe_landmark_embedding.npz> assets/flame/flame.npz contract/mp2flame.npz
+```
 
 ## Atıflar
 
