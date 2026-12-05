@@ -4,28 +4,28 @@
 
 const DIVIDER_STYLE = `
 #divider-line {
-  position: fixed; top: 0; bottom: 0; width: 3px;
-  background: rgba(255,255,255,.7); cursor: ew-resize;
+  position: fixed; top: 0; bottom: 0; width: 1px;
+  background: rgba(180,180,210,.35); cursor: ew-resize;
   display: none; z-index: 60; transform: translateX(-50%);
-  box-shadow: 0 0 8px rgba(0,0,0,.5);
 }
 #divider-line::after {
-  content: '◀ ▶'; position: absolute; top: 50%;
+  content: '⟺'; position: absolute; top: 50%;
   left: 50%; transform: translate(-50%,-50%);
-  color: #fff; font-size: .75rem; white-space: nowrap;
-  background: rgba(0,0,0,.5); padding: 4px 8px; border-radius: 10px;
+  color: #9898b8; font-size: .9rem; white-space: nowrap;
+  background: rgba(14,14,22,0.9); padding: 6px 10px; border-radius: 20px;
+  border: 1px solid #252535;
 }
 #compare-label-l, #compare-label-r {
-  position: fixed; top: 14px; font-size: .8rem;
-  background: rgba(0,0,0,.55); color: #fff;
-  padding: 3px 10px; border-radius: 5px; display: none; z-index: 60;
-  font-family: system-ui;
+  position: fixed; top: 14px; font-size: .72rem;
+  background: rgba(14,14,22,0.88); color: #68688a;
+  padding: 3px 12px; border-radius: 20px; display: none; z-index: 60;
+  font-family: system-ui; border: 1px solid #1e1e2e; letter-spacing: .04em;
 }
 #compare-label-l { left: 50%; transform: translateX(-100%) translateX(-16px); }
 #compare-label-r { left: 50%; transform: translateX(16px); }
 #split-line {
-  position: fixed; top: 0; bottom: 0; left: 50%; width: 2px;
-  background: rgba(255,255,255,.4); pointer-events: none;
+  position: fixed; top: 0; bottom: 0; left: 50%; width: 1px;
+  background: rgba(150,150,180,.2); pointer-events: none;
   display: none; z-index: 55;
 }
 `

@@ -1,28 +1,31 @@
 const PANEL_STYLE = `
 #tool-panel {
-  position: fixed; top: 0; left: 0; height: 100vh;
-  width: 220px; background: rgba(10,10,20,.85); color: #eee;
-  font-family: system-ui, sans-serif; font-size: 13px;
-  padding: 14px 12px; overflow-y: auto;
-  display: flex; flex-direction: column; gap: 14px;
-  backdrop-filter: blur(6px);
+  position: fixed; top: 0; right: 0; height: 100vh;
+  width: 230px; background: rgba(14,14,20,0.96); color: #d8d8e8;
+  font-family: system-ui, -apple-system, sans-serif; font-size: 12.5px;
+  padding: 18px 14px 14px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 16px;
+  border-left: 1px solid #1e1e2e;
 }
-.tool-row { display: flex; flex-direction: column; gap: 4px; }
-.tool-row label { font-weight: 600; color: #adf; }
-.tool-row input[type=range] { width: 100%; accent-color: #5af; cursor: pointer; }
-.tool-row .val { font-size: 11px; color: #8cf; text-align: right; }
+.tool-row { display: flex; flex-direction: column; gap: 5px; }
+.tool-row label { font-weight: 500; color: #b8b8cc; font-size: 11.5px; letter-spacing: .02em; }
+.tool-row input[type=range] {
+  width: 100%; accent-color: #6a9ab8; cursor: pointer;
+  height: 3px;
+}
+.tool-row .val { font-size: 10.5px; color: #6868848; text-align: right; color: #72728a; font-variant-numeric: tabular-nums; }
 .tool-row .reset-btn {
-  align-self: flex-end; font-size: 10px; padding: 1px 7px;
-  background: #333; border: 1px solid #555; border-radius: 3px;
-  color: #ccc; cursor: pointer;
+  align-self: flex-end; font-size: 10px; padding: 2px 8px;
+  background: transparent; border: 1px solid #2a2a3a; border-radius: 4px;
+  color: #60607a; cursor: pointer; transition: all .15s;
 }
-.tool-row .reset-btn:hover { background: #555; }
+.tool-row .reset-btn:hover { border-color: #4a4a65; color: #9898b8; }
 #panel-reset {
-  margin-top: auto; padding: 7px; background: #1a3a6a;
-  border: none; border-radius: 6px; color: #fff;
-  font-size: 13px; cursor: pointer; font-weight: 600;
+  margin-top: auto; padding: 9px; background: transparent;
+  border: 1px solid #2a2a3a; border-radius: 7px; color: #8888a8;
+  font-size: 12px; cursor: pointer; transition: all .15s; letter-spacing: .02em;
 }
-#panel-reset:hover { background: #2a5aaa; }
+#panel-reset:hover { border-color: #4a4a65; color: #c8c8e0; background: rgba(255,255,255,.03); }
 `
 
 /**

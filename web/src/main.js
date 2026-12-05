@@ -128,54 +128,53 @@ toolPanel.style.display = 'none'
 // --- Aksiyon çubuğu (sağ alt) ---
 const ACTION_STYLE = `
 #action-bar {
-  position: fixed; bottom: 60px; right: 16px;
-  display: none; flex-direction: column; gap: 8px; z-index: 60;
+  position: fixed; bottom: 60px; left: 16px;
+  display: none; flex-direction: column; gap: 6px; z-index: 60;
 }
 .act-btn {
-  padding: 7px 14px; background: rgba(20,20,45,.85); color: #cdf;
-  border: 1px solid #445; border-radius: 7px; font-size: .8rem;
+  padding: 7px 16px; background: rgba(14,14,20,0.9); color: #7878a0;
+  border: 1px solid #202030; border-radius: 7px; font-size: .75rem;
   cursor: pointer; font-family: system-ui; white-space: nowrap;
-  backdrop-filter: blur(4px); transition: background .15s;
+  transition: all .18s; letter-spacing: .02em;
 }
-.act-btn:hover  { background: rgba(40,60,120,.9); border-color: #5af; }
-.act-btn.active { background: rgba(30,80,160,.9); border-color: #5af; color: #fff; }
-.act-btn:disabled { opacity: .35; pointer-events: none; }
+.act-btn:hover  { color: #c0c0d8; border-color: #38384e; background: rgba(22,22,32,0.95); }
+.act-btn.active { color: #d8d8f0; border-color: #48485e; background: rgba(28,28,42,0.95); }
+.act-btn:disabled { opacity: .25; pointer-events: none; }
 #toast {
-  position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%);
-  background: rgba(10,30,60,.92); color: #adf; padding: 8px 20px;
-  border-radius: 20px; font-size: .82rem; font-family: system-ui;
+  position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
+  background: rgba(14,14,22,0.95); color: #a8a8c0; padding: 8px 22px;
+  border-radius: 20px; font-size: .78rem; font-family: system-ui;
+  border: 1px solid #252535;
   pointer-events: none; opacity: 0; transition: opacity .3s; z-index: 80;
+  letter-spacing: .02em;
 }
 #toast.show { opacity: 1; }
 
 /* F18: Süre bilgi çubuğu */
 #timing-bar {
-  position: fixed; top: 0; left: 220px; right: 0;
-  background: rgba(10,10,25,.75); color: #667; font-size: .72rem;
-  font-family: monospace; padding: 4px 14px; display: none;
-  gap: 18px; flex-wrap: wrap; z-index: 50; backdrop-filter: blur(4px);
+  position: fixed; top: 0; left: 0; right: 230px;
+  background: rgba(10,10,16,0.9); color: #48485e; font-size: .68rem;
+  font-family: 'SF Mono', monospace; padding: 5px 16px; display: none;
+  gap: 20px; flex-wrap: wrap; z-index: 50;
+  border-bottom: 1px solid #161622;
 }
-#timing-bar span { color: #8af; }
+#timing-bar span { color: #6a7a8a; }
 
 /* F19: Mobil */
 @media (max-width: 700px) {
   #tool-panel {
     width: 100vw; height: auto; max-height: 42vh;
-    top: auto; bottom: 0; left: 0;
+    top: auto; bottom: 0; right: 0; left: 0;
     flex-direction: row; flex-wrap: wrap; gap: 8px;
     padding: 10px 10px 8px;
-    border-top: 1px solid #334;
+    border-top: 1px solid #1e1e2e; border-left: none;
   }
   .tool-row { width: calc(50% - 8px); }
   #panel-reset { width: 100%; margin-top: 4px; }
-  #action-bar { bottom: auto; top: 44px; right: 8px; }
-  #view-bar {
-    bottom: calc(42vh + 8px);
-    gap: 4px;
-  }
-  .view-btn { padding: 5px 8px; font-size: .72rem; }
-  #timing-bar { left: 0; font-size: .65rem; }
-  #clock { top: 6px; right: 8px; font-size: .9rem; }
+  #action-bar { bottom: auto; top: 44px; left: 8px; }
+  #view-bar { bottom: calc(42vh + 8px); gap: 4px; }
+  .view-btn { padding: 5px 9px; font-size: .7rem; }
+  #timing-bar { right: 0; }
 }
 `
 const actStyle = document.createElement('style')
