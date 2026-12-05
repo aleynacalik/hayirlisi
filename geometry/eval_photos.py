@@ -49,7 +49,7 @@ def main(root):
             print(f"  oturtma  {v:8s}: tüm {e['all']:.2f} px, burun {e['nose']:.2f} px")
         for v, e in res2.reproj_px.items():
             print(f"  ince ayar {v:8s}: burun {e['nose']:.2f} px")
-        print(f"  süre: oturtma {t1 - t0:.1f} sn, burun {t2 - t1:.1f} sn  | ofset: {res2.nose_info}")
+        print(f"  süre: oturtma {t1 - t0:.1f} sn, burun {t2 - t1:.1f} sn  | ölçek k={res.scale_k:.4f} | ofset: {res2.nose_info}")
 
 
 if __name__ == "__main__":

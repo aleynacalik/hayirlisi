@@ -1,17 +1,18 @@
-"""F2: fotoğraf kontrolü. Sade Türkçe uyarılar, yuva (slot) otomatik düzeltme.
+"""F2: fotoğraf kontrolü. Sade Türkçe uyarılar ve poz/ışık/netlik doğrulaması.
 
 check_photo(rgb, slot, detector) ->
     {"ok": bool, "slot_detected": str|None, "yaw": float|None, "warnings": [str]}
 
-Yaw işareti: + = kişinin SAĞ yanağı görünür (right45), - = SOL yanağı görünür (left45).
-(Gerçek fotoğrafta işaretin doğruluğu K4'ün setiyle teyit edilmeli.)
+Yaw işareti (ayna testiyle doğrulandı):
+    + = kişinin SAĞ yanağı kameraya dönük (right45)
+    - = kişinin SOL yanağı kameraya dönük (left45)
 """
 import cv2
 import numpy as np
 import torch
 
 from .flame import FlameLinear
-from .landmarks import Embedded, similarity_fit, yaw_deg
+from .landmarks import Embedded, euler_yxz_deg, similarity_fit
 
 _P0 = None
 
@@ -28,11 +29,11 @@ def _template_points():
 
 # Yuva -> kabul edilen yaw aralığı (derece)
 SLOT_RANGES = {
-    "front": (-12, 12),
-    "right45": (25, 65),
-    "left45": (-65, -25),
-    "right90": (65, 110),
-    "left90": (-110, -65),
+    "front": (-15, 15),
+    "right45": (20, 68),
+    "left45": (-68, -20),
+    "right90": (68, 115),
+    "left90": (-115, -68),
 }
 
 
@@ -52,19 +53,39 @@ def check_photo(rgb, slot, detector):
     warnings = []
     det = detector.detect(rgb)
     if det is None:
-        return dict(ok=False, slot_detected=None, yaw=None, warnings=["Yüz bulunamadı"])
+        return dict(
+            ok=False,
+            slot_detected=None,
+            yaw=None,
+            warnings=["Yüz bulunamadı. Yüzünüzün kadrajda yeterince büyük ve net olduğundan emin olun"],
+        )
+
+    if det.get("n_faces", 1) > 1:
+        warnings.append("Fotoğrafta birden fazla yüz var, tek kişiyle tekrar çekin")
 
     h, w = rgb.shape[:2]
     P0, ii = _template_points()
     R, _, _ = similarity_fit(P0, det["lm3d"][ii])
-    yaw = yaw_deg(R)
+    yaw, pitch, roll = euler_yxz_deg(R)
     detected = _slot_from_yaw(yaw)
 
     if detected is None:
-        warnings.append("Baş açısı beklenen pozlardan farklı, yüzünüzü ön, 45° ya da profil çekin")
+        if slot == "front":
+            warnings.append("Başınız hafif dönük, tam karşıya bakacak şekilde düzeltin")
+        elif slot in ("right45", "left45"):
+            warnings.append("Baş açısı 45° için ara bölgede, başınızı biraz daha çevirin")
+        else:
+            warnings.append("Baş açısı beklenen pozlardan farklı, yüzünüzü ön, 45° ya da profil çekin")
     elif detected != slot:
-        warnings.append(f"Bu fotoğraf {_friendly(detected)} gibi görünüyor, "
-                        f"{_friendly(slot)} alanına yüklendi; otomatik düzeltildi")
+        warnings.append(
+            f"Bu fotoğraf {_friendly(detected)} gibi görünüyor ({_friendly(slot)} alanına yüklendi). "
+            "Sonuç etkilenmez, ancak doğru alana yüklemeniz önerilir"
+        )
+
+    if abs(roll) > 12.0:
+        warnings.append("Baş yana yatık, başınızı dik tutup tekrar çekin")
+    if abs(pitch) > 12.0:
+        warnings.append("Baş yukarı veya aşağı eğik, tam karşıya bakarak çekin")
 
     # yüzün kadrajdaki payı ve kenara taşma
     xy = det["lm2d"]
@@ -82,12 +103,15 @@ def check_photo(rgb, slot, detector):
     if crop.size:
         gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
         gray = cv2.resize(gray, (256, 256))
-        if cv2.Laplacian(gray, cv2.CV_64F).var() < 40:
-            warnings.append("Fotoğraf bulanık, net bir fotoğraf çekin")
         m = float(gray.mean())
+        # Parlaklığa göre normalize Laplacian varyansı: karanlık net fotoğrafta yanlış "bulanık" alarmı vermez
+        scale = 128.0 / max(m, 8.0)
+        gray_norm = np.clip(gray.astype(np.float64) * scale, 0.0, 255.0)
+        if cv2.Laplacian(gray_norm, cv2.CV_64F).var() < 40:
+            warnings.append("Fotoğraf bulanık, net bir fotoğraf çekin")
         if m < 60:
             warnings.append("Fotoğraf çok karanlık, daha aydınlık ortamda çekin")
-        elif m > 200:
+        elif m > 190 or float((gray >= 245).mean()) > 0.15:
             warnings.append("Fotoğraf çok parlak, doğrudan ışıktan kaçının")
 
     # ifade

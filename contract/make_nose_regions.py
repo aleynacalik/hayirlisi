@@ -355,6 +355,22 @@ def main():
         adj[b].update((a, c))
         adj[c].update((a, b))
 
+    # Tıbbi rinoplasti klinik aralıkları (min, max): aşırı/karikatür deformasyonu önler
+    CLINICAL_RANGES = {
+        "dorsum":         (-4.0,  2.0),
+        "tip_projection": (-3.5,  3.5),
+        "tip_rotation":   (-10.0, 12.0),
+        "tip_width":      (-2.5,  1.5),
+        "alar_base":      (-3.5,  2.0),
+        "dorsum_width":   (-2.0,  2.0),
+        "radix":          (-2.5,  2.5),
+        "length":         (-3.5,  3.5),
+        "columella":      (-2.5,  2.5),
+        "alar_flare":     (-2.5,  2.5),
+        "deviation":      (-3.5,  3.5),
+        "supratip":       (0.0,   2.5),
+    }
+
     # columella ekseni: panel açıklaması ("+ aşağı, − yukarı") ile uyumlu
     if "columella" in data["tools"]:
         data["tools"]["columella"]["axis"] = [0, -1, 0]
@@ -363,6 +379,10 @@ def main():
         if name not in data["tools"]:
             print(f"  ⚠  '{name}' JSON'da yok, atlandı")
             continue
+        if name in CLINICAL_RANGES:
+            lo, hi = CLINICAL_RANGES[name]
+            data["tools"][name]["min"] = int(lo) if lo.is_integer() else lo
+            data["tools"][name]["max"] = int(hi) if hi.is_integer() else hi
         data["tools"][name]["idx"] = idx
         data["tools"][name]["w"] = w
 

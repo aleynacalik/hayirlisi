@@ -28,6 +28,7 @@ Ayrıntılı plan: PLAN.md
 ## Sözleşme (özet, ayrıntısı PLAN.md bölüm 3)
 - Topoloji: FLAME, 5023 köşe, sıra değişmez. GLB'de UV dikişi için çoğaltılan her köşe `_FLAME_IDX` özniteliği taşır.
 - Uzay: metre; +X kişinin solu, +Y yukarı, +Z öne. Model baş dik ve düz karşıya bakar (kanonik poz).
+- Yuva/yaw tanımı: sağ 45° (`right45`) = fotoğrafta kişinin kendi sağ yanağı kameraya dönük (`yaw +`); sol 45° (`left45`) = sol yanağı kameraya dönük (`yaw -`).
 - Arayüzde uzunluk mm, açı derece. Kaydırıcı değeri = gerçek yer değiştirme.
 - POST /api/reconstruct -> { model_url, anchors, seconds, warnings }
 - contract/nose_regions.json: araç tanımları ve köşe ağırlıkları.

@@ -66,24 +66,104 @@ def decode_photo(file):
         raise BadPhoto("Fotoğraf açılamadı. JPEG, PNG veya HEIC deneyin.") from error
 
 
-def texture_mask(rgb, detection, camera, verts):
+def _grabcut_foreground(rgb, core, outline, points):
+    """256 px GrabCut ile baş+saç+burun ön-plan maskesini çıkarır (duvar ve yaka hariç)."""
+    h, w = rgb.shape[:2]
+    scale = min(1.0, 256.0 / max(h, w))
+    sw, sh = max(32, int(round(w * scale))), max(32, int(round(h * scale)))
+    small_rgb = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA)
+    small_core = cv2.resize(core, (sw, sh), interpolation=cv2.INTER_NEAREST)
+    small_out = cv2.resize(outline, (sw, sh), interpolation=cv2.INTER_NEAREST)
+    # Geniş saç hacmi ve burun silüeti için dış duvar koridorunu %16 geniş bırak
+    k_dil = max(7, int(round(min(sw, sh) * 0.16)) | 1)
+    small_outer = cv2.dilate(small_out, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dil, k_dil)))
+
+    chin_y = int(round(float(points[:, 1].max()) * scale))
+    brow_y = int(round(float(points[:, 1].min()) * scale))
+    face_h = max(16.0, float(chin_y - brow_y))
+    ys_small = np.arange(sh)[:, None]
+    above_chin = ys_small < chin_y
+
+    gc_mask = np.full((sh, sw), cv2.GC_PR_BGD, dtype=np.uint8)
+    gc_mask[(small_outer == 0) & above_chin] = cv2.GC_BGD   # yalnız baş/duvar bölgesi kesin arka plan
+    gc_mask[small_out != 0] = cv2.GC_PR_FGD
+    gc_mask[small_core != 0] = cv2.GC_FGD
+
+    fg_sil = np.zeros((h, w), np.uint8)
+    fg_tex = np.zeros((h, w), np.uint8)
+    if (gc_mask == cv2.GC_FGD).any() and (gc_mask == cv2.GC_BGD).any():
+        try:
+            bgd_model = np.zeros((1, 65), np.float64)
+            fgd_model = np.zeros((1, 65), np.float64)
+            cv2.grabCut(small_rgb, gc_mask, None, bgd_model, fgd_model, 3, cv2.GC_INIT_WITH_MASK)
+            gc_fg = ((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD)).astype(np.uint8)
+            gc_fg = cv2.morphologyEx(gc_fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            collar_y = int(round(chin_y + 0.16 * face_h))
+            gc_fg[collar_y:, :] = 0
+            # Silüet maskesi: yumuşak büyütme (256px merdiven basamağı burunda çıkıntı yapmasın)
+            fg_sil_f = cv2.resize(gc_fg.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+            fg_sil = (cv2.GaussianBlur(fg_sil_f, (0, 0), 3.0) > 0.5).astype(np.uint8)
+            # Doku maskesi: dış kenardaki 2 px duvar halesini temizle
+            gc_tex = cv2.erode(gc_fg, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+            fg_tex = cv2.resize(gc_tex, (w, h), interpolation=cv2.INTER_NEAREST)
+        except cv2.error:
+            pass
+    return fg_tex, fg_sil
+
+
+def _skin_and_core(rgb, detection):
+    h, w = rgb.shape[:2]
     points = np.rint(detection["lm2d"]).astype(np.int32)
-    core = np.zeros(rgb.shape[:2], np.uint8)
+    core = np.zeros((h, w), np.uint8)
     cv2.fillConvexPoly(core, cv2.convexHull(points), 1)
-    # Kulak ve boyun için yalnız izdüşümün içindeki, yüze bitişik teni kabul et.
-    projected = (verts @ camera["R"].T)[:, :2] * [camera["s"], -camera["s"]] + camera["t"][:2]
-    outline = np.zeros_like(core)
-    cv2.fillConvexPoly(outline, cv2.convexHull(np.rint(projected).astype(np.int32)), 1)
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
     skin = lab[::4, ::4][core[::4, ::4] != 0]
     if len(skin) < 32:
-        return core
+        return core, np.zeros_like(core), points
     low, high = np.percentile(skin, [15, 85], axis=0)
     margin = np.array([18, 5, 5])
-    matches = cv2.inRange(lab, np.clip(low-margin, 0, 255), np.clip(high+margin, 0, 255))
-    connected = core | (outline & (matches != 0))
-    _, labels = cv2.connectedComponents(connected)
-    return (labels == labels[core != 0][0]).astype(np.uint8)
+    skin_matches = (cv2.inRange(lab, np.clip(low - margin, 0, 255), np.clip(high + margin, 0, 255)) != 0).astype(np.uint8)
+    return core, skin_matches, points
+
+
+def _head_outline(shape, camera, verts):
+    from geometry.fit import project_points_np
+
+    u, v, _ = project_points_np(verts, camera)
+    projected = np.column_stack((u, v))
+    outline = np.zeros(shape, np.uint8)
+    cv2.fillConvexPoly(outline, cv2.convexHull(np.rint(projected).astype(np.int32)), 1)
+    return outline
+
+
+def _connected_to_core(mask, core):
+    _, labels = cv2.connectedComponents(mask)
+    core_labels = labels[core != 0]
+    if not len(core_labels):
+        return mask
+    return (labels == core_labels[0]).astype(np.uint8)
+
+
+def prepare_view_masks(rgb, detection, camera, verts):
+    """GrabCut'ı bir kez çalıştırır; silüet maskesi + sonradan güncel kafa için doku maskesi parçalarını döner."""
+    core, skin_matches, points = _skin_and_core(rgb, detection)
+    outline = _head_outline(rgb.shape[:2], camera, verts)
+    fg_tex, fg_sil = _grabcut_foreground(rgb, core, outline, points)
+    sil_mask = _connected_to_core((core | fg_sil | (outline & skin_matches)).astype(np.uint8), core)
+    return dict(core=core, skin=skin_matches, fg_tex=fg_tex, sil=sil_mask)
+
+
+def finalize_texture_mask(cache, camera, verts):
+    """İnce ayar sonrası büyümüş saçlı deri/burun konturuna göre son doku maskesini üretir."""
+    outline = _head_outline(cache["core"].shape, camera, verts)
+    combined = (cache["core"] | (outline & (cache["skin"] | cache["fg_tex"]))).astype(np.uint8)
+    return _connected_to_core(combined, cache["core"])
+
+
+def texture_mask(rgb, detection, camera, verts):
+    """Yüz, saç, kulak ve boynu kapsayan; arka plan duvarını dışlayan ön-plan maskesi."""
+    cache = prepare_view_masks(rgb, detection, camera, verts)
+    return finalize_texture_mask(cache, camera, verts)
 
 
 class Reconstructor:
@@ -125,7 +205,7 @@ class Reconstructor:
         return yaw_deg(rotation)
 
     def reconstruct(self, files, dest: Path, video=None) -> dict:
-        from geometry.nose import nose_mask, refine_nose
+        from geometry.nose import nose_mask, refine_nose, refine_scalp
 
         images = {}
         observations = {}
@@ -179,17 +259,26 @@ class Reconstructor:
                 raise BadPhoto("Yüz modeli hesaplanamadı. Başka açılardan çekilmiş fotoğraflarla deneyin.")
 
             started = perf_counter()
-            # Seyrek burun noktalarına otururken uçta tek köşelik bir çıkıntı oluşmasını azalt.
-            refined = refine_nose(self.fitter, fit, observations, lam_l=1.0)
-            nose_seconds = perf_counter() - started
+            mask_caches = {
+                c["view"]: prepare_view_masks(images[c["view"]], observations[c["view"]], c, fit.verts)
+                for c in fit.cams
+            }
+            sil_masks = {v: mc["sil"] for v, mc in mask_caches.items()}
+            # 52 yoğun dış-burun noktası + yumuşak burun profil silüeti (pürüzsüz, çıkıntısız)
+            refined = refine_nose(self.fitter, fit, observations, lam_l=0.8, sil_masks=sil_masks, lam_sil=0.20)
             if np.isfinite(refined.verts).all():
                 fit = refined
             else:
                 warnings.append("Burun ince ayarı uygulanamadı. İlk yüz modeli kullanıldı.")
+            # Üst saçlı deri hacim uyumu (yüz/burun 0 mm sabit, 5023 köşe korunur)
+            scalped = refine_scalp(self.fitter, fit, sil_masks)
+            if np.isfinite(scalped.verts).all():
+                fit = scalped
+            nose_seconds = perf_counter() - started
 
         started = perf_counter()
         masks = {
-            c["view"]: texture_mask(images[c["view"]], observations[c["view"]], c, fit.verts)
+            c["view"]: finalize_texture_mask(mask_caches[c["view"]], c, fit.verts)
             for c in fit.cams
         }
 
