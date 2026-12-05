@@ -1,0 +1,26 @@
+# Yüz verisi ve üretilen modeller (repo dışında tutulur, bu ek güvenlik)
+data/
+outputs/
+models/
+*.heic
+*.HEIC
+*.jpg
+*.jpeg
+*.JPG
+*.mov
+*.MOV
+*.mp4
+!web/public/**
+
+# FLAME (lisans gereği repoya girmez)
+assets/flame/
+
+# Ortam
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+web/dist/
+.DS_Store
+CLAUDE.local.md
+.env

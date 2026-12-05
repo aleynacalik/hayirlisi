@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./data/**)",
+      "Read(./outputs/**)",
+      "Read(./models/**)",
+      "Read(./assets/flame/**)"
+    ]
+  }
+}
