@@ -19,9 +19,9 @@ from .landmarks import yaw_deg
 REPO = Path(__file__).resolve().parents[1]
 NOSE_JSON = REPO / "contract" / "nose_regions.json"
 
-LAMBDA_L = 0.27
+LAMBDA_L = 0.45
 LAMBDA_D = 0.010
-LAMBDA_SIL = 1.15
+LAMBDA_SIL = 0.95
 PX_SCALE = 10.0
 
 # Yan optik profil silüeti varken MediaPipe'ın kemeri düzleştiren burun sırtı ve üst yan duvar noktaları.
@@ -122,10 +122,11 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, sil_masks, ancho
         v_sub = float(v_all[anchors["subnasale"]])
         if v_tip <= v_nas + 5.0:
             continue
-        # Burun kökünden (nasion %8) burun ucu altına kadar 24 yoğun tarama çizgisi
-        v_top = v_nas + 0.08 * (v_tip - v_nas)
-        v_bot = v_tip + 0.18 * max(v_sub - v_tip, 0.01 * s)
-        v_rows = np.linspace(v_top, v_bot, 24)
+        # Burun kökünün hemen altından (%16) burun ucuna kadar 22 yoğun tarama çizgisi
+        # (kaş/göz çukuru basamağı ve alt burun deliği büzülmesinden uzak durur)
+        v_top = v_nas + 0.16 * (v_tip - v_nas)
+        v_bot = v_tip + 0.04 * max(v_sub - v_tip, 0.01 * s)
+        v_rows = np.linspace(v_top, v_bot, 22)
 
         vn0, vn1 = v_all[E_nose[:, 0]], v_all[E_nose[:, 1]]
         un0, un1 = u_all[E_nose[:, 0]], u_all[E_nose[:, 1]]
@@ -133,8 +134,8 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, sil_masks, ancho
         uo0, uo1 = u_all[E_other[:, 0]], u_all[E_other[:, 1]]
 
         cor_in = max(6.0, 0.008 * s)
-        cor_out = max(12.0, 0.013 * s)
-        cheek_margin = max(2.5, 0.0020 * s)
+        cor_out = max(10.0, 0.010 * s)
+        cheek_margin = max(3.5, 0.0030 * s)
 
         raw_rows = []
         for vj in v_rows:
@@ -214,15 +215,29 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, sil_masks, ancho
                 # Optimizasyon sırasında köşeler az oynasa da kesişimi kaçırmamak için ±1.5 px komşu kenarları ekle
                 near_n = (np.minimum(vn0, vn1) <= vj + 1.5) & (np.maximum(vn0, vn1) >= vj - 1.5)
                 e_sub = E_nose[np.flatnonzero(near_n)]
-                raw_rows.append((e_sub[:, 0], e_sub[:, 1], float(vj), u_tgt))
+                t_norm = float(np.clip((vj - v_nas) / max(v_tip - v_nas, 1e-6), 0.0, 1.2))
+                raw_rows.append((e_sub[:, 0], e_sub[:, 1], float(vj), u_init, u_tgt, t_norm))
 
         if len(raw_rows) >= 4:
             sil_cams.add(k)
-            us_raw = np.array([r[3] for r in raw_rows], dtype=np.float64)
-            us_med = us_raw.copy()
-            for i in range(1, len(us_raw) - 1):
-                us_med[i] = float(np.median(us_raw[i - 1 : i + 2]))
-            for (ea, eb, vj, _), u_clean in zip(raw_rows, us_med):
+            t_arr = np.array([r[5] for r in raw_rows], dtype=np.float64)
+            u_inits = np.array([r[3] for r in raw_rows], dtype=np.float64)
+            du_raw = dir_sign * (np.array([r[4] for r in raw_rows], dtype=np.float64) - u_inits)
+            # 1) 3 noktalı medyan ile tek satırlık aykırı sıçramaları temizle
+            du_med = du_raw.copy()
+            for i in range(1, len(du_raw) - 1):
+                du_med[i] = float(np.median(du_raw[i - 1 : i + 2]))
+            # 2) Gerçek anatomik burun profili gibi pürüzsüz 3. derece eğriye oturt (dalga/basamak sıfır!)
+            deg = min(3, len(t_arr) - 1)
+            poly = np.poly1d(np.polyfit(t_arr, du_med, deg))
+            du_smooth = poly(t_arr)
+            # Burun kökünde (nasion) aniden basamak yapmasın diye yumuşak başlangıç
+            nas_taper = np.clip((t_arr - 0.10) / 0.22, 0.0, 1.0)
+            nas_taper = nas_taper * nas_taper * (3.0 - 2.0 * nas_taper)
+            max_du = max(6.0, 0.0055 * s)
+            du_smooth = np.clip(du_smooth * nas_taper, -max_du, max_du)
+            u_cleans = u_inits + dir_sign * du_smooth
+            for (ea, eb, vj, _, _, _), u_clean in zip(raw_rows, u_cleans):
                 targets.append((k, ea, eb, vj, dir_sign, float(u_clean)))
     return targets, sil_cams
 
@@ -307,7 +322,7 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
     if n_sil_pts >= 5:
         for k, y_abs in enumerate(yaws_abs):
             if y_abs >= 20.0:
-                lm_w[k, is_bridge] = 0.25
+                lm_w[k, is_bridge] = 0.30
 
     # Tek yan profilden çekilen silüetin yalnız bir yanak tarafını çekip burnu asimetrik
     # yapmaması için (D_y, D_z) üzerinde hafif simetri düzenleyicisi (D_x serbest kalır).
@@ -320,11 +335,20 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
     sym_a_t = torch.as_tensor(sym_ok, dtype=torch.int64, device=dev)
     sym_b_t = torch.as_tensor(sym_nn[sym_ok], dtype=torch.int64, device=dev)
 
+    def smooth_offset(Dv):
+        """Ofseti ağ üzerinde 4 tur Laplacian difüzyondan geçir: dalga, basamak veya çentik oluşmaz."""
+        full = torch.zeros_like(V)
+        full = full.index_add(0, idx_t, m_t * Dv)
+        for _ in range(4):
+            full = full - 0.45 * torch.sparse.mm(Lt, full)
+        return m_t * full[idx_t]
+
     def build(Dv):
-        return V.index_add(0, idx_t, m_t * Dv * 1e-3)
+        D_eff = smooth_offset(Dv)
+        return V.index_add(0, idx_t, D_eff * 1e-3), D_eff
 
     def loss_fn():
-        Vn = build(D)
+        Vn, D_eff = build(D)
         P = emb.points(Vn)
         c = torch.einsum("kij,pj->kpi", Rs, P)
         u = s[:, None] * c[..., 0] + t[:, 0:1]
@@ -335,7 +359,7 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
         err = (((torch.stack([u, v], -1) - target) / PX_SCALE) ** 2).sum(-1)
         data = (w * err).sum() / w.sum().clamp_min(1e-6)
         lap = ((torch.sparse.mm(Lt, Vn)[ring_t] - LV0) * 1e3).pow(2).sum(-1).mean()
-        reg = D.pow(2).sum(-1).mean()
+        reg = D_eff.pow(2).sum(-1).mean() + 0.05 * D.pow(2).sum(-1).mean()
         loss = data + lam_l * lap + lam_d * reg
         if n_sil_pts:
             # Genişlik (X) ön/52 noktayla korunur; yan silüet profil derinliğini (Y, Z) çeker.
@@ -362,11 +386,11 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
             )
             loss = loss + lam_sil * sil_err
             if len(sym_a_t):
-                sym_err = (D[sym_a_t, 1:] - D[sym_b_t, 1:]).pow(2).sum(-1).mean()
-                loss = loss + 0.22 * sym_err
+                sym_err = (D_eff[sym_a_t, 1:] - D_eff[sym_b_t, 1:]).pow(2).sum(-1).mean()
+                loss = loss + 0.25 * sym_err
         return loss, data
 
-    opt = torch.optim.Adam([D], lr=0.2)
+    opt = torch.optim.Adam([D], lr=0.25)
     for _ in range(steps):
         opt.zero_grad()
         l, _ = loss_fn()
@@ -374,7 +398,7 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
         opt.step()
 
     with torch.no_grad():
-        Vn = build(D)
+        Vn, D_eff = build(D)
         rep_emb = fitter.emb
         rep_target = torch.as_tensor(np.stack([obs[v]["lm2d"][rep_emb.mp_idx] for v in views]),
                                      dtype=torch.float32, device=dev)
@@ -383,7 +407,7 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
         uv = torch.stack([s[:, None] * c_rep[..., 0] + t[:, 0:1], -s[:, None] * c_rep[..., 1] + t[:, 1:2]], -1)
         e = (uv - rep_target).norm(dim=-1)
         rep = {v: {"all": float(e[k].mean()), "nose": float(e[k][rep_emb.nose].mean())} for k, v in enumerate(views)}
-        move = (m_t * D).norm(dim=-1) if len(idx) else torch.zeros(1)
+        move = D_eff.norm(dim=-1) if len(idx) else torch.zeros(1)
     out = replace(result, verts=Vn.cpu().numpy().astype(np.float32), reproj_px=rep)
     out.nose_info = dict(
         n_verts=int(len(idx)),
