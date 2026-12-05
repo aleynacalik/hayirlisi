@@ -25,34 +25,11 @@ LAMBDA_PSI = 2e-3
 IRIS_DIAM_MM = 11.7
 IRIS_PAIRS = ((469, 471), (470, 472), (474, 476), (475, 477))
 IRIS_SCALE_CLAMP = (0.93, 1.07)
-MAX_INV_TZ = 2.2   # en yakın kararlı kamera mesafesi ≈ 45 cm (aşırı perspektif bozulmasını önler)
 
 
-def project_points_np(verts, cam):
-    """Exact pinhole perspective projection (inv_tz=0 -> weak perspective).
-    Returns (u, v, c_z) for verts (..., 3)."""
-    R = cam["R"]
-    s = float(cam["s"])
-    t = cam["t"]
-    inv_tz = float(cam.get("inv_tz", 0.0))
-    c = verts @ R.T
-    if inv_tz > 1e-6:
-        pp = cam.get("pp")
-        if pp is None:
-            w, h = cam["img_wh"]
-            pp = (w * 0.5, h * 0.5)
-        denom = np.maximum(1.0 - inv_tz * c[..., 2], 0.25)
-        u = pp[0] + (s * c[..., 0] + (t[0] - pp[0])) / denom
-        v = pp[1] + (-s * c[..., 1] + (t[1] - pp[1])) / denom
-    else:
-        u = s * c[..., 0] + t[0]
-        v = -s * c[..., 1] + t[1]
-    return u, v, c[..., 2]
-
-
-def _iris_scale_factor(obs, cams, eye_z_m=0.035):
+def _iris_scale_factor(obs, cams):
     """Ön görünümdeki iris çapından (≈11,7 mm) metrik ölçek düzeltme katsayısı k döner.
-    Perspektif derinliğini (göz düzlemi z≈3,5 cm) dikkate alır."""
+    İris noktaları yoksa (ör. sentetik test) veya ön görünüm yoksa 1.0 döner."""
     if not cams:
         return 1.0
     front_cam = min(cams, key=lambda c: abs(yaw_deg(c["R"])))
@@ -67,9 +44,7 @@ def _iris_scale_factor(obs, cams, eye_z_m=0.035):
     ds = [float(np.linalg.norm(lm2d[a] - lm2d[b])) for a, b in IRIS_PAIRS]
     if not all(np.isfinite(ds)) or min(ds) < 4.0 or (max(ds) / min(ds)) > 1.6:
         return 1.0
-    inv_tz = float(front_cam.get("inv_tz", 0.0))
-    s_eye = front_cam["s"] / max(1.0 - inv_tz * eye_z_m, 0.25)
-    d_mm_est = (float(np.mean(ds)) / s_eye) * 1000.0
+    d_mm_est = (float(np.mean(ds)) / front_cam["s"]) * 1000.0
     if d_mm_est <= 0:
         return 1.0
     return float(np.clip(IRIS_DIAM_MM / d_mm_est, IRIS_SCALE_CLAMP[0], IRIS_SCALE_CLAMP[1]))
@@ -129,31 +104,22 @@ class Fitter:
             V0 = self.flame()                                   # (1,V,3)
             P0 = self.emb.points(V0)[0].cpu().numpy().astype(np.float64)
 
-        target, rv, ls, tt, pps = [], [], [], [], []
+        target, rv, ls, tt = [], [], [], []
         for v in views:
             t2d, t3d = self._obs(obs[v])
             R, s, t = self._init_cam(P0, t3d)
-            w_im, h_im = obs[v]["wh"]
             target.append(torch.as_tensor(t2d, dtype=torch.float32))
             rv.append(Rotation.from_matrix(R).as_rotvec())
             ls.append(np.log(s))
             tt.append(t)
-            pps.append([w_im * 0.5, h_im * 0.5])
         target = torch.stack(target).to(dev)                    # (K,105,2)
-        pp_t = torch.tensor(np.array(pps), dtype=torch.float32, device=dev)   # (K,2)
         rvec = torch.tensor(np.array(rv), dtype=torch.float32, device=dev, requires_grad=True)
         logs = torch.tensor(np.array(ls), dtype=torch.float32, device=dev, requires_grad=True)
         trans = torch.tensor(np.array(tt), dtype=torch.float32, device=dev, requires_grad=True)
-        # Ters kamera derinliği inv_tz = 1/tz (m^-1): 0 = zayıf perspektif, ~2.0 = 50 cm telefon çekimi
-        # Aşama A'da 0.5 (2 m) ile başlayıp Aşama A+B'de fotoğraftaki gerçek perspektife oturur
-        raw_invz = torch.full((len(views),), -1.5, dtype=torch.float32, device=dev, requires_grad=True)
         beta = torch.zeros(1, N_BETA, device=dev, requires_grad=True)
         psi = torch.zeros(1, N_PSI, device=dev, requires_grad=True)
         nose_w = torch.where(self.emb.nose, NOSE_W, 1.0).to(dev)
         px_scale = 10.0                                          # 10 px hata ≈ 1 birim
-
-        def get_invz():
-            return MAX_INV_TZ * torch.sigmoid(raw_invz)
 
         def rot(rvec):
             # Rodrigues (torch)
@@ -167,35 +133,29 @@ class Fitter:
             I = torch.eye(3, device=dev)
             return I + torch.sin(th) * K + (1 - torch.cos(th)) * (K @ K)
 
-        def project(P, R, s, t, invz):
+        def project(P, R, s, t):
             c = torch.einsum("kij,pj->kpi", R, P)               # (K,105,3)
-            denom = (1.0 - invz[:, None] * c[..., 2]).clamp_min(0.25)
-            u = pp_t[:, 0:1] + (s[:, None] * c[..., 0] + (t[:, 0:1] - pp_t[:, 0:1])) / denom
-            v = pp_t[:, 1:2] + (-s[:, None] * c[..., 1] + (t[:, 1:2] - pp_t[:, 1:2])) / denom
+            u = s[:, None] * c[..., 0] + t[:, 0:1]
+            v = -s[:, None] * c[..., 1] + t[:, 1:2]
             return torch.stack([u, v], -1), c
 
         def loss_fn(use_shape):
             V = self.flame(beta if use_shape else None, psi if use_shape else None)
             P = self.emb.points(V)[0]
             R = rot(rvec)
-            invz = get_invz()
-            uv, c = project(P, R, logs.exp(), trans, invz)
+            uv, c = project(P, R, logs.exp(), trans)
             n = self.emb.normals(V)[0]
             nz = torch.einsum("kij,pj->kpi", R, n)[..., 2]       # kameraya bakan bileşen
             vis = (0.3 + nz).clamp(0.0, 1.0).detach()            # arka taraf noktaları az ağırlık
             w = vis * nose_w[None]
             err = ((uv - target) / px_scale).pow(2).sum(-1)      # (K,105)
             loss = (w * err).sum() / w.sum()
-            # Görünümler arası tutarlı perspektif derinliği (tek görünümde aşırı kaçmayı önler)
-            if len(views) > 1:
-                loss = loss + 0.03 * (invz - invz.mean()).pow(2).mean()
             if use_shape:
                 loss = loss + LAMBDA_BETA * beta.pow(2).sum() + LAMBDA_PSI * psi.pow(2).sum()
             return loss, uv
 
         opt = torch.optim.Adam([
-            dict(params=[rvec], lr=0.01), dict(params=[logs], lr=0.01),
-            dict(params=[trans], lr=1.0), dict(params=[raw_invz], lr=0.05)])
+            dict(params=[rvec], lr=0.01), dict(params=[logs], lr=0.01), dict(params=[trans], lr=1.0)])
         for _ in range(steps_a):
             opt.zero_grad()
             l, _ = loss_fn(False)
@@ -203,8 +163,7 @@ class Fitter:
             opt.step()
 
         opt = torch.optim.Adam([
-            dict(params=[rvec], lr=0.005), dict(params=[logs], lr=0.005),
-            dict(params=[trans], lr=0.5), dict(params=[raw_invz], lr=0.02),
+            dict(params=[rvec], lr=0.005), dict(params=[logs], lr=0.005), dict(params=[trans], lr=0.5),
             dict(params=[beta], lr=0.05), dict(params=[psi], lr=0.05)])
         for _ in range(steps_b):
             opt.zero_grad()
@@ -218,29 +177,18 @@ class Fitter:
             R = rot(rvec).cpu().numpy()
             s = logs.exp().cpu().numpy()
             t = trans.cpu().numpy()
-            invz_np = get_invz().cpu().numpy()
-            # Çok küçük inv_tz (< 0.05 -> >20m) pratikte ortografiktir, temiz sıfırla
-            invz_np = np.where(invz_np < 0.05, 0.0, invz_np)
             e = (uv - target).norm(dim=-1)                       # (K,105) px
             nm = self.emb.nose
             rep = {v: {"all": float(e[k].mean()), "nose": float(e[k][nm].mean())}
                    for k, v in enumerate(views)}
 
-        cams = [dict(
-            view=v,
-            R=R[k].astype(np.float64),
-            t=np.array([t[k, 0], t[k, 1], 0.0]),
-            s=float(s[k]),
-            inv_tz=float(invz_np[k]),
-            pp=[float(pps[k][0]), float(pps[k][1])],
-            img_wh=tuple(obs[v]["wh"]),
-        ) for k, v in enumerate(views)]
+        cams = [dict(view=v, R=R[k].astype(np.float64), t=np.array([t[k, 0], t[k, 1], 0.0]),
+                     s=float(s[k]), img_wh=tuple(obs[v]["wh"])) for k, v in enumerate(views)]
         scale_k = _iris_scale_factor(obs, cams)
         verts = (V.cpu().numpy() * scale_k).astype(np.float32)
         if scale_k != 1.0:
             for c in cams:
                 c["s"] = float(c["s"] / scale_k)
-                c["inv_tz"] = float(c["inv_tz"] / scale_k)
         return FitResult(
             verts=verts, cams=cams, images=images or {},
             beta=beta.detach().cpu().numpy()[0], psi=psi.detach().cpu().numpy()[0],

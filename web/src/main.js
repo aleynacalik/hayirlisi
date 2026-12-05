@@ -1,7 +1,6 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { applyDeformations, bindFlameTools, weldSeamNormals } from './deform.js'
 import { buildToolPanel } from './panel.js'
 import { buildUploadScreen } from './upload.js'
@@ -14,62 +13,31 @@ import { MeasurementOverlay } from './measurements.js'
 import { DiffMap } from './diffmap.js'
 import regions from '../../contract/nose_regions.json'
 
-// --- Renderer (K3-1: ACESFilmic + sRGB + yumuşak gölge) ---
+// --- Renderer ---
 const canvas = document.getElementById('app')
 const canvasWrap = document.getElementById('canvas-wrap')
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
 renderer.setPixelRatio(window.devicePixelRatio)
 renderer.outputColorSpace = THREE.SRGBColorSpace
-renderer.toneMapping = THREE.ACESFilmicToneMapping
-renderer.toneMappingExposure = 1.0
-renderer.shadowMap.enabled = true
-renderer.shadowMap.type = THREE.PCFSoftShadowMap
 
-// --- Koyu gri gradyan arka plan dokusu ---
-function createStudioBackground() {
-  const c = document.createElement('canvas')
-  c.width = 512
-  c.height = 512
-  const ctx = c.getContext('2d')
-  const grad = ctx.createRadialGradient(256, 210, 40, 256, 256, 360)
-  grad.addColorStop(0, '#363940')
-  grad.addColorStop(0.6, '#26282e')
-  grad.addColorStop(1, '#1a1b1f')
-  ctx.fillStyle = grad
-  ctx.fillRect(0, 0, 512, 512)
-  const tex = new THREE.CanvasTexture(c)
-  tex.colorSpace = THREE.SRGBColorSpace
-  return tex
-}
-
-// --- Sahne & RoomEnvironment (CDN yok, three paketinden) ---
+// --- Sahne ---
 const scene = new THREE.Scene()
-scene.background = createStudioBackground()
-
-const pmrem = new THREE.PMREMGenerator(renderer)
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-scene.environmentIntensity = 0.65
-pmrem.dispose()
+scene.background = new THREE.Color(0xf5f5f5)
 
 // --- Kamera ---
 const camera = new THREE.PerspectiveCamera(45, 1, 0.001, 10)
 camera.position.set(0, 0, 0.35)
 
-// --- Işıklar (dokuda gölge zaten var: zayıf tek yönlü ışık + yumuşak gölge) ---
-const key = new THREE.DirectionalLight(0xffffff, 0.55)
-key.position.set(0.35, 0.85, 1.0)
-key.castShadow = true
-key.shadow.mapSize.set(1024, 1024)
-key.shadow.camera.near = 0.1
-key.shadow.camera.far = 3.0
-key.shadow.camera.left = -0.25
-key.shadow.camera.right = 0.25
-key.shadow.camera.top = 0.25
-key.shadow.camera.bottom = -0.25
-key.shadow.bias = -0.0005
-key.shadow.normalBias = 0.002
+// --- Işıklar (aydınlık doğal stüdyo) ---
+const ambient = new THREE.AmbientLight(0xffffff, 0.8)
+scene.add(ambient)
+const key = new THREE.DirectionalLight(0xffffff, 1.2)
+key.position.set(0.5, 1, 1)
 scene.add(key)
+const fill = new THREE.DirectionalLight(0xffffff, 0.4)
+fill.position.set(-1, 0, 0.5)
+scene.add(fill)
 
 // --- OrbitControls ---
 const controls = new OrbitControls(camera, renderer.domElement)
@@ -139,30 +107,13 @@ function registerMesh(geometry, mesh = null) {
 // --- GLB yükleme ---
 const loader = new GLTFLoader()
 
-function applySkinMaterial(obj) {
-  obj.castShadow = true
-  obj.receiveShadow = true
-  const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
-  for (const mat of mats) {
-    if (!mat) continue
-    if (mat.map) mat.map.colorSpace = THREE.SRGBColorSpace
-    if ('roughness' in mat) mat.roughness = 0.62
-    if ('metalness' in mat) mat.metalness = 0.0
-    if ('envMapIntensity' in mat) mat.envMapIntensity = 0.65
-    mat.needsUpdate = true
-  }
-}
-
 function loadGLB(url) {
   loader.load(
     url,
     (gltf) => {
       scene.add(gltf.scene)
       gltf.scene.traverse(obj => {
-        if (obj.isMesh) {
-          applySkinMaterial(obj)
-          if (!activeMesh) registerMesh(obj.geometry, obj)
-        }
+        if (obj.isMesh && !activeMesh) registerMesh(obj.geometry, obj)
       })
     },
     undefined,
@@ -172,9 +123,8 @@ function loadGLB(url) {
 
 function addFallbackSphere() {
   const geo = new THREE.SphereGeometry(0.08, 48, 48)
-  const mat = new THREE.MeshStandardMaterial({ color: 0xe8c8a0, roughness: 0.62, metalness: 0 })
+  const mat = new THREE.MeshStandardMaterial({ color: 0xe8c8a0, roughness: 0.6 })
   const mesh = new THREE.Mesh(geo, mat)
-  applySkinMaterial(mesh)
   scene.add(mesh)
   registerMesh(geo, mesh)
 }
@@ -337,10 +287,7 @@ buildUploadScreen((data) => {
       (gltf) => {
         scene.add(gltf.scene)
         gltf.scene.traverse(o => {
-          if (o.isMesh) {
-            applySkinMaterial(o)
-            if (!activeMesh) registerMesh(o.geometry, o)
-          }
+          if (o.isMesh && !activeMesh) registerMesh(o.geometry, o)
         })
       },
       undefined,

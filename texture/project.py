@@ -100,8 +100,6 @@ def _visible_samples(
     offset,
     depth_tolerance,
     mask=None,
-    inv_tz: float = 0.0,
-    principal=None,
 ):
     image = np.asarray(image)
     rotation = np.asarray(rotation, dtype=np.float32)
@@ -129,12 +127,7 @@ def _visible_samples(
         mask = mask_arr.reshape(-1)
 
     camera = verts @ rotation.T
-    if inv_tz > 1e-6:
-        pp = np.array([width * 0.5, height * 0.5] if principal is None else principal, dtype=np.float32)
-        denom = np.maximum(1.0 - np.float32(inv_tz) * camera[:, 2], np.float32(0.25))[:, None]
-        pixels = pp + (camera[:, :2] * np.array([scale, -scale], dtype=np.float32) + (offset - pp)) / denom
-    else:
-        pixels = camera[:, :2] * np.array([scale, -scale], dtype=np.float32) + offset
+    pixels = camera[:, :2] * np.array([scale, -scale], dtype=np.float32) + offset
     facing = normals @ rotation[2]
     z_mid_v = 0.5 * (float(verts[:, 2].min()) + float(verts[:, 2].max()))
     # Kulak arkası / ense bölgesinde (z < z_mid) arka plandaki koyu kıyafet sızmasını önle
@@ -259,7 +252,6 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
         for y, x, rgb, facing in _visible_samples(
             verts, faces, atlas, normals, images[view], rotation=camera["R"],
             scale=camera["s"], offset=camera["t"][:2], depth_tolerance=0.0025, mask=masks[view],
-            inv_tz=float(camera.get("inv_tz", 0.0)), principal=camera.get("pp"),
         ):
             colors[y, x] = rgb
             weight[y, x] = np.clip(facing, 0, 1) ** 4

@@ -127,10 +127,7 @@ def _skin_and_core(rgb, detection):
 
 
 def _head_outline(shape, camera, verts):
-    from geometry.fit import project_points_np
-
-    u, v, _ = project_points_np(verts, camera)
-    projected = np.column_stack((u, v))
+    projected = (verts @ camera["R"].T)[:, :2] * [camera["s"], -camera["s"]] + camera["t"][:2]
     outline = np.zeros(shape, np.uint8)
     cv2.fillConvexPoly(outline, cv2.convexHull(np.rint(projected).astype(np.int32)), 1)
     return outline
@@ -205,7 +202,7 @@ class Reconstructor:
         return yaw_deg(rotation)
 
     def reconstruct(self, files, dest: Path, video=None) -> dict:
-        from geometry.nose import nose_mask, refine_nose, refine_scalp
+        from geometry.nose import nose_mask, refine_nose
 
         images = {}
         observations = {}
@@ -259,26 +256,17 @@ class Reconstructor:
                 raise BadPhoto("Yüz modeli hesaplanamadı. Başka açılardan çekilmiş fotoğraflarla deneyin.")
 
             started = perf_counter()
-            mask_caches = {
-                c["view"]: prepare_view_masks(images[c["view"]], observations[c["view"]], c, fit.verts)
-                for c in fit.cams
-            }
-            sil_masks = {v: mc["sil"] for v, mc in mask_caches.items()}
-            # 52 yoğun dış-burun noktası + yumuşak burun profil silüeti (pürüzsüz, çıkıntısız)
-            refined = refine_nose(self.fitter, fit, observations, lam_l=0.8, sil_masks=sil_masks, lam_sil=0.20)
+            # 52 yoğun dış-burun noktası ile pürüzsüz burun ince ayarı
+            refined = refine_nose(self.fitter, fit, observations, lam_l=1.0)
+            nose_seconds = perf_counter() - started
             if np.isfinite(refined.verts).all():
                 fit = refined
             else:
                 warnings.append("Burun ince ayarı uygulanamadı. İlk yüz modeli kullanıldı.")
-            # Üst saçlı deri hacim uyumu (yüz/burun 0 mm sabit, 5023 köşe korunur)
-            scalped = refine_scalp(self.fitter, fit, sil_masks)
-            if np.isfinite(scalped.verts).all():
-                fit = scalped
-            nose_seconds = perf_counter() - started
 
         started = perf_counter()
         masks = {
-            c["view"]: finalize_texture_mask(mask_caches[c["view"]], c, fit.verts)
+            c["view"]: texture_mask(images[c["view"]], observations[c["view"]], c, fit.verts)
             for c in fit.cams
         }
 
