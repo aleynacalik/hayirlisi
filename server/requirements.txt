@@ -1,0 +1,14 @@
+# Kurulum (Windows, Python 3.12, CUDA 12.6), repo kokunden:
+#   py -3.12 -m venv .venv
+#   .venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cu126
+#   .venv\Scripts\python -m pip install -r server/requirements.txt
+# Asagidaki surumlerle sunucu ve texture/make_test_glb.py dogrulandi (5 Aralik).
+fastapi==0.165.1
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
+numpy==2.5.5
+opencv-python==5.1.0.95
+pillow==13.0.0
+pillow-heif==1.9.0
+pygltflib==1.16.5
+xatlas==0.0.11
