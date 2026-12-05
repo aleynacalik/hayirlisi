@@ -5,27 +5,28 @@
 const DIVIDER_STYLE = `
 #divider-line {
   position: fixed; top: 0; bottom: 0; width: 1px;
-  background: rgba(180,180,210,.35); cursor: ew-resize;
+  background: rgba(255,255,255,.2); cursor: ew-resize;
   display: none; z-index: 60; transform: translateX(-50%);
 }
 #divider-line::after {
   content: '⟺'; position: absolute; top: 50%;
   left: 50%; transform: translate(-50%,-50%);
-  color: #9898b8; font-size: .9rem; white-space: nowrap;
-  background: rgba(14,14,22,0.9); padding: 6px 10px; border-radius: 20px;
-  border: 1px solid #252535;
+  color: rgba(255,255,255,.5); font-size: .85rem; white-space: nowrap;
+  background: #111; padding: 6px 12px; border-radius: 20px;
+  border: 1px solid rgba(255,255,255,.12);
 }
 #compare-label-l, #compare-label-r {
-  position: fixed; top: 14px; font-size: .72rem;
-  background: rgba(14,14,22,0.88); color: #68688a;
-  padding: 3px 12px; border-radius: 20px; display: none; z-index: 60;
-  font-family: system-ui; border: 1px solid #1e1e2e; letter-spacing: .04em;
+  position: fixed; top: 14px; font-size: .68rem;
+  background: rgba(0,0,0,.7); color: rgba(255,255,255,.4);
+  padding: 4px 14px; border-radius: 20px; display: none; z-index: 60;
+  font-family: system-ui; border: 1px solid rgba(255,255,255,.1);
+  letter-spacing: .06em; text-transform: uppercase;
 }
 #compare-label-l { left: 50%; transform: translateX(-100%) translateX(-16px); }
 #compare-label-r { left: 50%; transform: translateX(16px); }
 #split-line {
   position: fixed; top: 0; bottom: 0; left: 50%; width: 1px;
-  background: rgba(150,150,180,.2); pointer-events: none;
+  background: rgba(255,255,255,.12); pointer-events: none;
   display: none; z-index: 55;
 }
 `

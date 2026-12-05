@@ -58,17 +58,19 @@ export class CameraAnimator {
 // --- Görünüm butonu çubuğu ---
 const BAR_STYLE = `
 #view-bar {
-  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
-  display: flex; gap: 6px; z-index: 50;
+  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 2px; z-index: 50;
+  background: rgba(255,255,255,.07); border-radius: 20px; padding: 3px;
+  border: 1px solid rgba(255,255,255,.1);
 }
 .view-btn {
-  padding: 6px 14px; background: rgba(14,14,20,0.88); color: #7878a0;
-  border: 1px solid #202030; border-radius: 20px; font-size: .75rem;
+  padding: 5px 14px; background: transparent; color: rgba(255,255,255,.4);
+  border: none; border-radius: 16px; font-size: .72rem;
   cursor: pointer; font-family: system-ui; transition: all .18s;
   letter-spacing: .03em;
 }
-.view-btn:hover  { color: #c0c0d8; border-color: #38384e; }
-.view-btn.active { background: rgba(30,30,46,0.95); color: #d8d8f0; border-color: #48485e; }
+.view-btn:hover  { color: rgba(255,255,255,.75); }
+.view-btn.active { background: rgba(255,255,255,.12); color: #fff; }
 `
 
 export function buildViewBar(onSelect) {

@@ -21,67 +21,67 @@ const SLOTS = [
 
 const STYLE = `
 #upload-screen {
-  position: fixed; inset: 0; background: #0c0c14;
+  position: fixed; inset: 0; background: #000;
   display: flex; flex-direction: column;
   align-items: center; justify-content: center;
-  gap: 32px; z-index: 100; font-family: system-ui, -apple-system, sans-serif;
+  gap: 36px; z-index: 100; font-family: system-ui, -apple-system, sans-serif;
 }
 #upload-screen h1 {
-  color: #c8c8da; font-size: 1.25rem; font-weight: 400;
-  letter-spacing: .06em; text-transform: uppercase;
+  color: rgba(255,255,255,.85); font-size: 1.1rem; font-weight: 300;
+  letter-spacing: .1em; text-transform: uppercase;
 }
 #slot-row {
-  display: flex; gap: 16px; flex-wrap: wrap; justify-content: center;
+  display: flex; gap: 12px; flex-wrap: wrap; justify-content: center;
 }
 .slot-card {
-  width: 172px; background: #111118; border: 1px dashed #252535;
-  border-radius: 10px; padding: 18px 14px; display: flex;
+  width: 168px; background: #111; border: 1px solid rgba(255,255,255,.1);
+  border-radius: 12px; padding: 20px 14px; display: flex;
   flex-direction: column; align-items: center; gap: 10px;
-  cursor: pointer; transition: border-color .2s, background .2s;
+  cursor: pointer; transition: all .2s;
 }
 .slot-card:hover, .slot-card.drag-over {
-  border-color: #42425a; background: #161620;
+  background: #1a1a1a; border-color: rgba(255,255,255,.25);
 }
-.slot-card.filled { border-style: solid; border-color: #3a4a3a; background: #121a14; }
-.slot-card .slot-icon { font-size: 2rem; opacity: .5; }
-.slot-card .slot-label { color: #9898b8; font-weight: 500; font-size: .85rem; letter-spacing: .03em; }
-.slot-card .slot-hint { color: #48485e; font-size: .72rem; text-align: center; line-height: 1.4; }
+.slot-card.filled { border-color: rgba(255,255,255,.2); background: #141414; }
+.slot-card .slot-icon { font-size: 1.8rem; opacity: .3; }
+.slot-card .slot-label { color: rgba(255,255,255,.6); font-weight: 400; font-size: .82rem; letter-spacing: .04em; }
+.slot-card .slot-hint { color: rgba(255,255,255,.25); font-size: .7rem; text-align: center; line-height: 1.5; }
 .slot-card .preview {
-  width: 120px; height: 90px; object-fit: cover;
-  border-radius: 6px; display: none; opacity: .92;
+  width: 118px; height: 88px; object-fit: cover;
+  border-radius: 7px; display: none;
 }
 .slot-card.filled .preview { display: block; }
 .slot-card.filled .slot-icon { display: none; }
 .slot-warnings { width: 100%; display: flex; flex-direction: column; gap: 3px; }
 .warn-item {
-  font-size: .68rem; color: #a07840; background: rgba(160,120,60,.08);
-  border-left: 2px solid #60482a; padding: 3px 7px; border-radius: 3px;
+  font-size: .66rem; color: rgba(255,200,100,.6);
+  padding: 3px 0; border-radius: 3px;
 }
-.warn-item.ok { color: #507a60; background: rgba(60,120,80,.08); border-color: #2a5a40; }
+.warn-item.ok { color: rgba(100,200,130,.5); }
 #reconstruct-btn {
-  padding: 12px 42px; background: transparent; color: #6868888;
-  border: 1px solid #252535; border-radius: 8px; font-size: .9rem;
-  font-weight: 500; letter-spacing: .04em;
-  cursor: pointer; opacity: .35; pointer-events: none; transition: all .2s;
-  color: #686880;
+  padding: 12px 44px; background: transparent;
+  border: 1px solid rgba(255,255,255,.15); border-radius: 980px;
+  font-size: .82rem; font-weight: 400; letter-spacing: .06em;
+  cursor: pointer; opacity: .3; pointer-events: none; transition: all .25s;
+  color: rgba(255,255,255,.5); text-transform: uppercase;
 }
-#reconstruct-btn.ready { opacity: 1; pointer-events: auto; border-color: #38384e; color: #b8b8d0; }
-#reconstruct-btn.ready:hover { background: rgba(255,255,255,.04); border-color: #50506a; color: #d8d8f0; }
+#reconstruct-btn.ready { opacity: 1; pointer-events: auto; border-color: rgba(255,255,255,.3); color: rgba(255,255,255,.85); }
+#reconstruct-btn.ready:hover { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.5); color: #fff; }
 #progress-overlay {
-  position: fixed; inset: 0; background: rgba(8,8,14,.92);
+  position: fixed; inset: 0; background: rgba(0,0,0,.92);
   display: none; flex-direction: column;
   align-items: center; justify-content: center; gap: 20px; z-index: 200;
 }
 #progress-overlay.visible { display: flex; }
 .spinner {
-  width: 40px; height: 40px; border: 2px solid #1e1e2e;
-  border-top-color: #6a7a8a; border-radius: 50%;
-  animation: spin .9s linear infinite;
+  width: 32px; height: 32px; border: 1.5px solid rgba(255,255,255,.1);
+  border-top-color: rgba(255,255,255,.6); border-radius: 50%;
+  animation: spin .8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-#progress-step { color: #9898b0; font-size: .9rem; font-family: system-ui; letter-spacing: .03em; }
-#progress-time { color: #484860; font-size: .78rem; font-family: 'SF Mono', monospace; }
-#progress-warnings { color: #806040; font-size: .75rem; max-width: 340px; text-align: center; }
+#progress-step { color: rgba(255,255,255,.5); font-size: .82rem; font-family: system-ui; letter-spacing: .05em; }
+#progress-time { color: rgba(255,255,255,.25); font-size: .72rem; font-family: system-ui; }
+#progress-warnings { color: rgba(255,180,80,.5); font-size: .72rem; max-width: 320px; text-align: center; }
 `
 
 export function buildUploadScreen(onReady) {
