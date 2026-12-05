@@ -279,8 +279,16 @@ class Reconstructor:
                 raise BadPhoto("Yüz modeli hesaplanamadı. Başka açılardan çekilmiş fotoğraflarla deneyin.")
 
             started = perf_counter()
-            # 52 yoğun dış-burun noktası ile pürüzsüz burun ince ayarı
-            refined = refine_nose(self.fitter, fit, observations, lam_l=1.0)
+            mask_caches = {
+                c["view"]: prepare_view_masks(images[c["view"]], observations[c["view"]], c, fit.verts)
+                for c in fit.cams
+            }
+            sil_masks = {v: mc["sil"] for v, mc in mask_caches.items()}
+            # 52 yoğun dış-burun noktası + Huber korumalı yan profil silüeti (kemer ve uç pürüzsüz otursun)
+            refined = refine_nose(
+                self.fitter, fit, observations,
+                lam_l=0.55, sil_masks=sil_masks, lam_sil=0.15,
+            )
             nose_seconds = perf_counter() - started
             if np.isfinite(refined.verts).all():
                 fit = refined
@@ -289,7 +297,7 @@ class Reconstructor:
 
         started = perf_counter()
         masks = {
-            c["view"]: texture_mask(images[c["view"]], observations[c["view"]], c, fit.verts)
+            c["view"]: finalize_texture_mask(mask_caches[c["view"]], c, fit.verts)
             for c in fit.cams
         }
 
