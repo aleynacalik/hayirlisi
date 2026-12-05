@@ -5,6 +5,9 @@ import { applyDeformations } from './deform.js'
 import { buildToolPanel } from './panel.js'
 import { buildUploadScreen } from './upload.js'
 import { CameraAnimator, buildViewBar } from './views.js'
+import { CompareRenderer } from './compare.js'
+import { HistoryManager } from './history.js'
+import { exportJSON, exportGLB } from './export.js'
 import regions from '../../contract/nose_regions.json'
 
 // --- Renderer ---
@@ -41,16 +44,19 @@ controls.maxDistance = 1.5
 controls.target.set(0, 0.02, 0)
 controls.update()
 
-// --- Kamera animasyon yöneticisi ---
-const camAnim = new CameraAnimator(camera, controls)
-const faceCenter = new THREE.Vector3(0, 0.02, 0)   // pronasale; sunucudan güncellenir
+// --- Yardımcı modüller ---
+const camAnim  = new CameraAnimator(camera, controls)
+const compare  = new CompareRenderer(renderer, scene, camera)
+const history  = new HistoryManager()
+const faceCenter = new THREE.Vector3(0, 0.02, 0)
 
 // --- Deformasyon durumu ---
 let activeMesh = null
 let toolValues = Object.fromEntries(Object.keys(regions.tools).map(k => [k, 0]))
-const anchors = Object.fromEntries(
+const anchors  = Object.fromEntries(
   Object.entries(regions.anchors).map(([k]) => [k, [0, 0, 0]])
 )
+let currentModelUrl = null
 
 function applyToMesh() {
   if (!activeMesh) return
@@ -97,33 +103,107 @@ const { bar: viewBar, setActive: setViewActive } = buildViewBar((viewId) => {
 viewBar.style.display = 'none'
 
 // --- Araç paneli (başta gizli) ---
-const { panel: toolPanel, getValues, resetAll } = buildToolPanel(
+const { panel: toolPanel, getValues, resetAll: panelResetAll, setToolValue } = buildToolPanel(
   regions,
-  (name, val) => { toolValues[name] = val; applyToMesh() },
+  (name, val) => {
+    const old = toolValues[name]
+    history.push(name, old, val)
+    toolValues[name] = val
+    applyToMesh()
+    updateUndoBtn()
+  },
   () => {
     toolValues = Object.fromEntries(Object.keys(regions.tools).map(k => [k, 0]))
+    history.clear()
     applyToMesh()
+    updateUndoBtn()
   },
   (name, viewId) => {
-    // F7: araç seçilince referans görünüme yumuşak geçiş
-    if (viewId) {
-      setViewActive(viewId)
-      camAnim.goTo(viewId, faceCenter)
-    }
+    if (viewId) { setViewActive(viewId); camAnim.goTo(viewId, faceCenter) }
   }
 )
 toolPanel.style.display = 'none'
 
+// --- Aksiyon çubuğu (sağ alt) ---
+const ACTION_STYLE = `
+#action-bar {
+  position: fixed; bottom: 60px; right: 16px;
+  display: none; flex-direction: column; gap: 8px; z-index: 60;
+}
+.act-btn {
+  padding: 7px 14px; background: rgba(20,20,45,.85); color: #cdf;
+  border: 1px solid #445; border-radius: 7px; font-size: .8rem;
+  cursor: pointer; font-family: system-ui; white-space: nowrap;
+  backdrop-filter: blur(4px); transition: background .15s;
+}
+.act-btn:hover  { background: rgba(40,60,120,.9); border-color: #5af; }
+.act-btn.active { background: rgba(30,80,160,.9); border-color: #5af; color: #fff; }
+.act-btn:disabled { opacity: .35; pointer-events: none; }
+`
+const actStyle = document.createElement('style')
+actStyle.textContent = ACTION_STYLE
+document.head.appendChild(actStyle)
+
+const actionBar = document.createElement('div')
+actionBar.id = 'action-bar'
+
+const COMPARE_MODES = ['off', 'split', 'curtain']
+const COMPARE_LABELS = { off: 'Karşılaştır', split: 'Yan Yana ✓', curtain: 'Perde ✓' }
+let compareIdx = 0
+const compareBtn = _actBtn(COMPARE_LABELS.off)
+compareBtn.addEventListener('click', () => {
+  compareIdx = (compareIdx + 1) % COMPARE_MODES.length
+  const mode = COMPARE_MODES[compareIdx]
+  compare.setMode(mode)
+  compareBtn.textContent = COMPARE_LABELS[mode]
+  compareBtn.classList.toggle('active', mode !== 'off')
+})
+
+const undoBtn = _actBtn('Geri Al')
+undoBtn.disabled = true
+undoBtn.addEventListener('click', () => {
+  const entry = history.undo()
+  if (!entry) return
+  toolValues[entry.name] = entry.val
+  setToolValue(entry.name, entry.val)
+  applyToMesh()
+  updateUndoBtn()
+})
+
+const exportJsonBtn = _actBtn('JSON İndir')
+exportJsonBtn.addEventListener('click', () => {
+  exportJSON(currentModelUrl, regions.tools, toolValues)
+})
+
+const exportGlbBtn = _actBtn('GLB İndir')
+exportGlbBtn.addEventListener('click', () => exportGLB(currentModelUrl))
+
+actionBar.append(compareBtn, undoBtn, exportJsonBtn, exportGlbBtn)
+document.body.appendChild(actionBar)
+
+function _actBtn(label) {
+  const b = document.createElement('button')
+  b.className = 'act-btn'
+  b.textContent = label
+  return b
+}
+
+function updateUndoBtn() {
+  undoBtn.disabled = !history.canUndo()
+}
+
 // --- Yükleme ekranı ---
 buildUploadScreen((data) => {
+  currentModelUrl = data?.model_url ?? null
+
   if (data?.anchors?.pronasale) {
     const [x, y, z] = data.anchors.pronasale
     faceCenter.set(x, y, z)
     Object.entries(data.anchors).forEach(([k, v]) => { anchors[k] = v })
   }
 
-  if (data?.model_url) {
-    loadGLB(data.model_url)
+  if (currentModelUrl) {
+    loadGLB(currentModelUrl)
   } else {
     loader.load(
       '/sample/template.glb',
@@ -138,6 +218,7 @@ buildUploadScreen((data) => {
 
   toolPanel.style.display = ''
   viewBar.style.display = ''
+  actionBar.style.display = 'flex'
   camAnim.goTo('front', faceCenter)
   setViewActive('front')
 })
@@ -160,6 +241,6 @@ function animate() {
   requestAnimationFrame(animate)
   camAnim.tick()
   controls.update()
-  renderer.render(scene, camera)
+  compare.render(activeMesh)
 }
 animate()

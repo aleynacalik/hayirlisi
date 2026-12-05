@@ -102,5 +102,11 @@ export function buildToolPanel(regions, onChange, onReset, onToolFocus) {
       Object.entries(sliders).map(([k, sl]) => [k, parseFloat(sl.value)])
     ),
     resetAll: () => resetAll.click(),
+    setToolValue: (name, val) => {
+      const sl = sliders[name]
+      if (!sl) return
+      sl.value = val
+      sl.dispatchEvent(new Event('input'))
+    },
   }
 }

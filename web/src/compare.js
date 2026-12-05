@@ -1,0 +1,121 @@
+// F8: Yan yana / F9: Perde karşılaştırma
+// Her render döngüsünde renderCompare() çağrılır.
+// Geometriyi iki kez çizer: sol = orijinal, sağ = değiştirilmiş.
+
+const DIVIDER_STYLE = `
+#divider-line {
+  position: fixed; top: 0; bottom: 0; width: 3px;
+  background: rgba(255,255,255,.7); cursor: ew-resize;
+  display: none; z-index: 60; transform: translateX(-50%);
+  box-shadow: 0 0 8px rgba(0,0,0,.5);
+}
+#divider-line::after {
+  content: '◀ ▶'; position: absolute; top: 50%;
+  left: 50%; transform: translate(-50%,-50%);
+  color: #fff; font-size: .75rem; white-space: nowrap;
+  background: rgba(0,0,0,.5); padding: 4px 8px; border-radius: 10px;
+}
+#compare-label-l, #compare-label-r {
+  position: fixed; top: 14px; font-size: .8rem;
+  background: rgba(0,0,0,.55); color: #fff;
+  padding: 3px 10px; border-radius: 5px; display: none; z-index: 60;
+  font-family: system-ui;
+}
+#compare-label-l { left: 240px; }
+#compare-label-r { right: 20px; }
+`
+
+export class CompareRenderer {
+  constructor(renderer, scene, camera) {
+    this.renderer = renderer
+    this.scene    = scene
+    this.camera   = camera
+    this.mode     = 'off'    // 'off' | 'split' | 'curtain'
+    this.dividerX = 0.5      // 0-1 normalized, perde konumu
+
+    this._buildDOM()
+    this._savedPos = null    // karşılaştırma sırasında modified positions saklanır
+  }
+
+  _buildDOM() {
+    const style = document.createElement('style')
+    style.textContent = DIVIDER_STYLE
+    document.head.appendChild(style)
+
+    this._divider = document.createElement('div')
+    this._divider.id = 'divider-line'
+    document.body.appendChild(this._divider)
+
+    this._labelL = document.createElement('div')
+    this._labelL.id = 'compare-label-l'
+    this._labelL.textContent = 'Orijinal'
+    document.body.appendChild(this._labelL)
+
+    this._labelR = document.createElement('div')
+    this._labelR.id = 'compare-label-r'
+    this._labelR.textContent = 'Düzenlenmiş'
+    document.body.appendChild(this._labelR)
+
+    // Perde sürükleme
+    let dragging = false
+    this._divider.addEventListener('pointerdown', e => {
+      dragging = true
+      this._divider.setPointerCapture(e.pointerId)
+    })
+    this._divider.addEventListener('pointermove', e => {
+      if (!dragging) return
+      this.dividerX = Math.max(0.1, Math.min(0.9, e.clientX / window.innerWidth))
+      this._divider.style.left = `${this.dividerX * 100}%`
+    })
+    this._divider.addEventListener('pointerup', () => { dragging = false })
+  }
+
+  setMode(mode) {
+    this.mode = mode
+    const showDivider = mode === 'curtain'
+    const showLabels  = mode !== 'off'
+    this._divider.style.display = showDivider ? 'block' : 'none'
+    this._labelL.style.display  = showLabels  ? 'block' : 'none'
+    this._labelR.style.display  = showLabels  ? 'block' : 'none'
+    if (showDivider) this._divider.style.left = `${this.dividerX * 100}%`
+  }
+
+  /**
+   * Her animate() frame'inde çağrılır.
+   * activeMesh: { geometry, basePositions }
+   */
+  render(activeMesh) {
+    if (this.mode === 'off' || !activeMesh) {
+      this.renderer.setScissorTest(false)
+      this.renderer.render(this.scene, this.camera)
+      return
+    }
+
+    const { geometry, basePositions } = activeMesh
+    const w = window.innerWidth
+    const h = window.innerHeight
+    const splitX = this.mode === 'curtain'
+      ? Math.round(this.dividerX * w)
+      : Math.round(w / 2)
+
+    // Mevcut (değiştirilmiş) pozisyonları sakla
+    const modified = new Float32Array(geometry.attributes.position.array)
+
+    this.renderer.setScissorTest(true)
+
+    // Sol: orijinal
+    geometry.attributes.position.array.set(basePositions)
+    geometry.attributes.position.needsUpdate = true
+    this.renderer.setViewport(0, 0, w, h)
+    this.renderer.setScissor(0, 0, splitX, h)
+    this.renderer.render(this.scene, this.camera)
+
+    // Sağ: değiştirilmiş
+    geometry.attributes.position.array.set(modified)
+    geometry.attributes.position.needsUpdate = true
+    this.renderer.setScissor(splitX, 0, w - splitX, h)
+    this.renderer.render(this.scene, this.camera)
+
+    this.renderer.setScissorTest(false)
+  }
+}
