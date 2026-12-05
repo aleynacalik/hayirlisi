@@ -1,0 +1,12 @@
+# Kurulum (CUDA 12.6):
+#   py -3.12 -m venv .venv
+#   .venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cu126
+#   .venv\Scripts\python -m pip install -r requirements.txt
+# CPU-only makinede torch'u --index-url https://download.pytorch.org/whl/cpu ile kurun.
+numpy
+scipy
+opencv-python
+mediapipe
+trimesh
+pillow
+pillow-heif
