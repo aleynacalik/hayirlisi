@@ -22,9 +22,9 @@ from .landmarks import yaw_deg
 REPO = Path(__file__).resolve().parents[1]
 NOSE_JSON = REPO / "contract" / "nose_regions.json"
 
-LAMBDA_L = 0.25
-LAMBDA_D = 0.004
-LAMBDA_SIL = 2.20
+LAMBDA_L = 0.36
+LAMBDA_D = 0.010
+LAMBDA_SIL = 1.35
 PX_SCALE = 10.0
 
 # Temiz 1:1 optik profil konturu varken yan görünümlerde silüetle çelişmemesi için
@@ -299,9 +299,9 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
             continue
 
         du_raw = offset_px - shift_line
-        # Hafif Gauss pürüzsüzleştirme (1.1 satır ≈ 1.5 mm): gerçek kemer/kavisi korur, piksel gürültüsünü temizler
-        du_smooth = gaussian_filter1d(du_raw, sigma=1.1, mode="nearest")
-        max_du = max(8.0, 0.0085 * s)
+        # Telefon kamerasının burun ucundaki perspektif büyütmesini ve aşırı çekmeyi dengele (şekil aynı, abartısız)
+        du_smooth = gaussian_filter1d(du_raw, sigma=1.4, mode="nearest") * 0.62
+        max_du = max(5.0, 0.0050 * s)
         du_clean = np.clip(du_smooth, -max_du, max_du)
 
         # Yalnız güvenilir burun profili satırlarını hedef olarak ekle
@@ -414,7 +414,7 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
     if n_sil_pts >= 10:
         for k, y_abs in enumerate(yaws_abs):
             if y_abs >= 20.0:
-                lm_w[k, is_profile_lm] = 0.08
+                lm_w[k, is_profile_lm] = 0.22
 
     # Tek yan profilden çekilen konturun burnu asimetrik yapmaması için (D_y, D_z) simetrisi (D_x serbest)
     Vn0 = V0[idx]
