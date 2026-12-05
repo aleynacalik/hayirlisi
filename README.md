@@ -25,8 +25,12 @@ Durum: **doğrulandı** = resmi sayfadan/paket meta verisinden okundu (5 Aralık
 | pygltflib | GLB yazma | 1.16.5 | MIT | Serbest | Doğrulandı (paket meta verisi) |
 | numpy | Dizi işlemleri | 2.4.6 | BSD-3-Clause ve ek bileşen lisansları | Serbest | Doğrulandı (paket meta verisi) |
 | trimesh | Test aracı (K4) | 5.2.2 | MIT | Serbest | Doğrulandı (paket meta verisi) |
-
-Tabloya eklenecekler: opencv-python, Pillow, Vite.
+| opencv-python | Görüntü işleme (doku, bulanıklık, yeniden boyutlandırma) | 5.1.0.95 | Apache 2.0 | Serbest | Doğrulandı (paket meta verisi). `mediapipe` aynı sürümde `opencv-contrib-python`'u da getirir (aynı lisans). Wheel içinde üçüncü taraf kütüphaneler paketlidir (ör. FFmpeg); ayrıntı paketin `LICENSE-3RD-PARTY.txt` dosyasında, okunmadı |
+| Pillow | Görüntü okuma ve yazma (`exif_transpose`, JPEG) | 13.0.0 | MIT-CMU (HPND benzeri, MIT'e yakın) | Serbest | Doğrulandı (paket meta verisi) |
+| SciPy | Sayısal işlemler (K1) | 1.18.1 | BSD-3-Clause | Serbest | Doğrulandı (paket meta verisi: "BSD License", Enthought/SciPy Developers metni). Wheel içinde OpenBLAS gibi üçüncü taraf kütüphaneler paketlidir, okunmadı |
+| Uvicorn | FastAPI'yi çalıştıran sunucu | 0.55.0 | BSD-3-Clause | Serbest | Doğrulandı (paket meta verisi) |
+| python-multipart | Fotoğraf yükleme (multipart ayrıştırma) | 0.0.34 | Apache 2.0 | Serbest | Doğrulandı (paket meta verisi) |
+| Vite | Ön yüz derleme ve geliştirme sunucusu (yalnız geliştirme) | ^5.4.0 (`package.json`) | MIT | Serbest | Npm kaydından okundu: `license = 'MIT'` (latest 8.4.1). 5.x sürümü için ayrıca okunmadı; `node_modules` kurulu olmadığından yüklü sürüm doğrulanamadı |
 
 Ücretli veya kapalı 3D üretim/rekonstrüksiyon API'si kullanılmaz (CLAUDE.md).
 
