@@ -9,6 +9,8 @@ import { CompareRenderer } from './compare.js'
 import { HistoryManager } from './history.js'
 import { exportJSON, exportGLB } from './export.js'
 import { exportPafta } from './pafta.js'
+import { MeasurementOverlay } from './measurements.js'
+import { DiffMap } from './diffmap.js'
 import regions from '../../contract/nose_regions.json'
 
 // --- Renderer ---
@@ -64,6 +66,8 @@ resizeToWrap()
 const camAnim  = new CameraAnimator(camera, controls)
 const compare  = new CompareRenderer(renderer, scene, camera)
 const history  = new HistoryManager()
+const measure  = new MeasurementOverlay(scene, camera, renderer)
+const diffmap  = new DiffMap()
 const faceCenter = new THREE.Vector3(0, 0.02, 0)
 
 // --- Deformasyon durumu ---
@@ -88,14 +92,16 @@ function applyToMesh() {
     normal.array.set(baseNormals)
   }
   normal.needsUpdate = true
+  diffmap.update(activeMesh)
 }
 
-function registerMesh(geometry) {
+function registerMesh(geometry, mesh = null) {
   const basePositions = new Float32Array(geometry.attributes.position.array)
   const baseNormals = new Float32Array(geometry.attributes.normal.array)
   const flameIndices = geometry.getAttribute('_flame_idx')?.array ?? []
   const { meshTools, seams } = bindFlameTools(regions.tools, flameIndices)
-  activeMesh = { geometry, basePositions, baseNormals, meshTools, seams }
+  activeMesh = { geometry, basePositions, baseNormals, meshTools, seams, mesh }
+  measure.setMesh(activeMesh)
 }
 
 // --- GLB yükleme ---
@@ -107,7 +113,7 @@ function loadGLB(url) {
     (gltf) => {
       scene.add(gltf.scene)
       gltf.scene.traverse(obj => {
-        if (obj.isMesh && !activeMesh) registerMesh(obj.geometry)
+        if (obj.isMesh && !activeMesh) registerMesh(obj.geometry, obj)
       })
     },
     undefined,
@@ -118,17 +124,20 @@ function loadGLB(url) {
 function addFallbackSphere() {
   const geo = new THREE.SphereGeometry(0.08, 48, 48)
   const mat = new THREE.MeshStandardMaterial({ color: 0xe8c8a0, roughness: 0.6 })
-  scene.add(new THREE.Mesh(geo, mat))
-  registerMesh(geo)
+  const mesh = new THREE.Mesh(geo, mat)
+  scene.add(mesh)
+  registerMesh(geo, mesh)
 }
 
 // --- Header butonları ---
 const btnCompare = document.getElementById('btn-compare')
 const btnUndo    = document.getElementById('btn-undo')
 const btnNew     = document.getElementById('btn-new')
+const btnMeasure = document.getElementById('btn-measure')
+const btnDiff    = document.getElementById('btn-diff')
 
 const COMPARE_MODES  = ['off', 'split']
-const COMPARE_LABELS = { off: '⊟ Karşılaştır', split: '⊟ Yan Yana ✓' }
+const COMPARE_LABELS = { off: 'Karşılaştır', split: 'Yan Yana' }
 let compareIdx = 0
 
 btnCompare?.addEventListener('click', () => {
@@ -137,6 +146,20 @@ btnCompare?.addEventListener('click', () => {
   compare.setMode(mode)
   btnCompare.textContent = COMPARE_LABELS[mode]
   btnCompare.classList.toggle('active', mode !== 'off')
+})
+
+btnMeasure?.addEventListener('click', () => {
+  const next = !measure.active
+  measure.setActive(next)
+  btnMeasure.classList.toggle('active', next)
+  btnMeasure.textContent = next ? 'Ölçüm açık' : 'Ölçüm'
+})
+
+btnDiff?.addEventListener('click', () => {
+  const next = !diffmap.active
+  diffmap.setActive(next, activeMesh)
+  btnDiff.classList.toggle('active', next)
+  btnDiff.textContent = next ? 'Fark açık' : 'Fark'
 })
 
 btnNew?.addEventListener('click', () => location.reload())
@@ -254,6 +277,7 @@ buildUploadScreen((data) => {
     faceCenter.set(x, y, z)
     Object.entries(data.anchors).forEach(([k, v]) => { anchors[k] = v })
   }
+  measure.setAnchors(anchors)
 
   if (currentModelUrl) {
     loadGLB(currentModelUrl)
@@ -284,7 +308,7 @@ buildUploadScreen((data) => {
     showToast('Model yüklendi')
   }
   if (data?.warnings?.length) {
-    setTimeout(() => showToast(`⚠ ${data.warnings.join(' · ')}`), 5000)
+    setTimeout(() => showToast(`Uyarı: ${data.warnings.join(' · ')}`), 5000)
   }
 
   camAnim.goTo('front', faceCenter)
@@ -305,5 +329,6 @@ function animate() {
   camAnim.tick()
   controls.update()
   compare.render(activeMesh)
+  measure.tick()
 }
 animate()

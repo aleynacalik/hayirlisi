@@ -154,13 +154,22 @@ def check_schema(j) -> list[str]:
         return ["yanıt JSON nesnesi değil"]
     if not isinstance(j.get("ok"), bool):
         errs.append("ok bool değil")
-    if j.get("slot_detected") not in SLOTS:
-        errs.append(f"slot_detected geçersiz: {j.get('slot_detected')!r}")
-    if not isinstance(j.get("yaw"), (int, float)):
-        errs.append("yaw sayı değil")
     w = j.get("warnings")
     if not isinstance(w, list) or not all(isinstance(x, str) for x in w):
         errs.append("warnings metin listesi değil")
+    if j.get("ok") is False:
+        # Yüz bulunamadı gibi durumlarda yuva/yaw bilinmez (null); ama kullanıcıya neden gösterilmeli.
+        if j.get("slot_detected") not in SLOTS + (None,):
+            errs.append(f"slot_detected geçersiz: {j.get('slot_detected')!r}")
+        if j.get("yaw") is not None and not isinstance(j.get("yaw"), (int, float)):
+            errs.append("yaw sayı veya null olmalı")
+        if not w:
+            errs.append("ok=false iken warnings boş (kullanıcıya neden gösterilemez)")
+    else:
+        if j.get("slot_detected") not in SLOTS:
+            errs.append(f"slot_detected geçersiz: {j.get('slot_detected')!r}")
+        if not isinstance(j.get("yaw"), (int, float)):
+            errs.append("yaw sayı değil")
     return errs
 
 
@@ -186,6 +195,19 @@ def reconstruct_schema(j) -> list[str]:
     if not isinstance(w, list) or not all(isinstance(x, str) for x in w):
         errs.append("warnings metin listesi değil")
     return errs
+
+
+def flame5023_summary(blob: bytes):
+    """GLB tam 5023 FLAME köşesi taşıyorsa check_mm ile okur (dikiş farkı 0 olmalı). -> (ok, metin) veya None."""
+    import check_mm
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "m.glb"
+        p.write_bytes(blob)
+        try:
+            m = check_mm.load_flame_verts(p)
+        except check_mm.InputError:
+            return None                                   # küre/yapay model: 5023 köşe yok
+        return m.seam_mm <= 0.01, f"check_mm okudu: 5023 FLAME köşesi, {m.n_glb} GLB köşesi, dikiş {m.seam_mm:.3f} mm"
 
 
 def glb_summary(blob: bytes) -> tuple[bool, str]:
@@ -260,6 +282,10 @@ def run_all(r: Runner, photos: Path | None) -> None:
         files = {s: (f"{s}.jpg", synthetic_jpg(10 + i), "image/jpeg") for i, s in enumerate(REQUIRED)}
         st, body, sec = r.post("/api/reconstruct", {}, files)
         j = as_json(body)
+        if st == 422 and not r.mock:
+            # Gerçek sunucu yüzsüz yapay görüntüyü reddeder (doğru davranış); model testleri --photos ile yapılır.
+            detail = (j or {}).get("detail", "") if isinstance(j, dict) else ""
+            return True, f"gerçek sunucu yüzsüz görüntüyü 422 ile reddetti (beklenen): {detail[:60]}"
         if st != 200:
             return False, f"HTTP {st}: {body[:120]!r}"
         errs = reconstruct_schema(j)
@@ -278,32 +304,38 @@ def run_all(r: Runner, photos: Path | None) -> None:
         return st < 500, f"HTTP {st}"
     r.case("/api/reconstruct bozuk dosyalar -> 500 değil", t_garbage_reconstruct)
 
-    def t_model_download():
-        j = rec.get("json")
-        if not j:
-            return None, "reconstruct başarısız olduğu için atlandı"
-        st, blob, _ = request(r.base + j["model_url"])
-        if st != 200:
-            return False, f"HTTP {st}"
-        ok, d = glb_summary(blob)
-        return ok, f"{len(blob) / 1e6:.2f} MB, {d}"
-    r.case("model_url indirilir ve GLB (konum, normal, UV, _FLAME_IDX)", t_model_download)
+    def model_checks(j, tag=""):
+        """Üretilen modeli indirir ve doğrular; yapay görüntü (sahte sunucu) ve gerçek fotoğraf (gerçek sunucu) için ortak."""
+        def t_model_download():
+            if not j:
+                return None, "reconstruct başarısız olduğu için atlandı"
+            st, blob, _ = request(r.base + j["model_url"])
+            if st != 200:
+                return False, f"HTTP {st}"
+            ok, d = glb_summary(blob)
+            extra = flame5023_summary(blob)
+            if extra:
+                ok = ok and extra[0]
+                d += "; " + extra[1]
+            return ok, f"{len(blob) / 1e6:.2f} MB, {d}"
+        r.case("model_url indirilir ve GLB (konum, normal, UV, _FLAME_IDX)" + tag, t_model_download)
 
-    def t_time():
-        j = rec.get("json")
-        if not j:
-            return None, "reconstruct başarısız olduğu için atlandı"
-        total = j["seconds"]["total"]
-        r.timings["total"] = total
-        if total > LIMIT_HARD_S:
-            return False, f"total {total:.1f} sn > {LIMIT_HARD_S} sn (10 dk kuralı)"
-        note = "" if total <= LIMIT_GOAL_S else f" (hedef {LIMIT_GOAL_S} sn'nin üstünde)"
-        return True, f"total {total:.2f} sn{note}"
-    r.case("süre: total < 10 dk (hedef < 60 sn)", t_time)
+        def t_time():
+            if not j:
+                return None, "reconstruct başarısız olduğu için atlandı"
+            total = j["seconds"]["total"]
+            r.timings["total"] = total
+            if total > LIMIT_HARD_S:
+                return False, f"total {total:.1f} sn > {LIMIT_HARD_S} sn (10 dk kuralı)"
+            note = "" if total <= LIMIT_GOAL_S else f" (hedef {LIMIT_GOAL_S} sn'nin üstünde)"
+            return True, f"total {total:.2f} sn{note}"
+        r.case("süre: total < 10 dk (hedef < 60 sn)" + tag, t_time)
+
+    model_checks(rec.get("json"))
 
     if photos:
         print(f"\nGerçek set: {photos.name}  (dosyalar yalnız gönderilir, açılmaz)")
-        run_photos(r, photos)
+        run_photos(r, photos, model_checks)
     else:
         r.record("gerçek fotoğraf seti", None, "--photos verilmedi")
 
@@ -316,7 +348,7 @@ def find_photo(d: Path, slot: str) -> Path | None:
     return None
 
 
-def run_photos(r: Runner, d: Path) -> None:
+def run_photos(r: Runner, d: Path, model_checks=None) -> None:
     ctype = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg", ".png": "image/png", ".heic": "image/heic"}
     found = {s: find_photo(d, s) for s in SLOTS}
     miss = [s for s in REQUIRED if not found[s]]
@@ -342,6 +374,8 @@ def run_photos(r: Runner, d: Path) -> None:
         return bad == 0, f"{len(outs)} yuva denendi"
     r.case("gerçek set: /api/check", t_checks)
 
+    photo: dict = {}
+
     def t_rec():
         files = {s: payload(s) for s in SLOTS if found[s]}
         st, body, sec = r.post("/api/reconstruct", {}, files)
@@ -349,6 +383,7 @@ def run_photos(r: Runner, d: Path) -> None:
         if st != 200:
             return False, f"HTTP {st}"
         errs = reconstruct_schema(j)
+        photo["json"] = j
         sc = j.get("seconds", {})
         print("      aşamalar (sn): " + ", ".join(f"{k}={v}" for k, v in sc.items()))
         print(f"      uyarılar: {j.get('warnings')}")
@@ -356,6 +391,8 @@ def run_photos(r: Runner, d: Path) -> None:
         return (not errs) and sc.get("total", 1e9) <= LIMIT_HARD_S, (
             "; ".join(errs) or f"total {sc.get('total')} sn, istemci {sec:.1f} sn{verdict}")
     r.case("gerçek set: /api/reconstruct", t_rec)
+    if model_checks and photo.get("json"):
+        model_checks(photo["json"], " (gerçek set)")
 
 
 # --------------------------------------------------------------------------- FitResult hattı (sunucusuz)
