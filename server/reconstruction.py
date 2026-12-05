@@ -29,8 +29,32 @@ VIEW_LABELS = {
 }
 
 
+SLOT_NAMES = {"front": "ön", "right45": "sağ çapraz", "left45": "sol çapraz"}
+
+
 class BadPhoto(ValueError):
     """Fotoğraf yükleme ekranında gösterilebilecek bir girdi hatası."""
+
+
+def assign_slots(yaws: dict) -> dict:
+    """Ön ve çapraz yuvaları ölçülen yaw'a göre yeniden dağıtır: {yüklenen yuva: kullanılacak yuva}.
+
+    0°'a en yakın fotoğraf ön olur; yaw + olan sağ çapraz, - olan sol çapraz (landmarks.yaw_deg).
+    İki çapraz aynı yana dönükse daha çok dönmüş olan kendi yanını alır, diğeri boş kalan yuvayı.
+    Profil yuvaları (right90, left90) bu dağıtıma girmez.
+    """
+    views = [v for v in SLOT_NAMES if v in yaws]
+    if not views:
+        return {}
+    front = min(views, key=lambda v: abs(yaws[v]))
+    mapping = {front: "front"}
+    free = ["right45", "left45"]
+    for view in sorted((v for v in views if v != front), key=lambda v: -abs(yaws[v])):
+        wanted = "right45" if yaws[view] > 0 else "left45"
+        target = wanted if wanted in free else free[0]
+        free.remove(target)
+        mapping[view] = target
+    return mapping
 
 
 def decode_photo(file):
@@ -70,6 +94,7 @@ class Reconstructor:
         self.fitter = Fitter()
         self.detector = Detector()
         self.lock = Lock()
+        self.template_points = self.fitter.emb.points(self.fitter.flame())[0].detach().cpu().numpy()
         self.anchor_ids = json.loads(REGIONS_PATH.read_text(encoding="utf-8"))["anchors"]
 
         glb_path = UV_DIR / "template.glb"
@@ -91,6 +116,13 @@ class Reconstructor:
         rgb = decode_photo(file)
         with self.lock:
             return check_photo(rgb, slot, self.detector)
+
+    def yaw(self, detection) -> float:
+        """Baş yaw'ı (derece); işaret landmarks.yaw_deg ile aynı: + = sağ çapraz."""
+        from geometry.landmarks import similarity_fit, yaw_deg
+
+        rotation, _, _ = similarity_fit(self.template_points, detection["lm3d"][self.fitter.emb.mp_idx])
+        return yaw_deg(rotation)
 
     def reconstruct(self, files, dest: Path, video=None) -> dict:
         from geometry.nose import nose_mask, refine_nose
@@ -114,6 +146,15 @@ class Reconstructor:
                     continue
                 images[view] = rgb
                 observations[view] = detection
+            # Fotoğraf yanlış alana yüklendiyse ölçülen açıya göre doğru yuvada kullan.
+            yaws = {view: self.yaw(det) for view, det in observations.items() if view in SLOT_NAMES}
+            mapping = assign_slots(yaws)
+            for old, new in mapping.items():
+                if old != new:
+                    warnings.append(f"{SLOT_NAMES[old].capitalize()} alanına yüklenen fotoğraf "
+                                    f"{SLOT_NAMES[new]} olarak kullanıldı.")
+            images = {mapping.get(view, view): image for view, image in images.items()}
+            observations = {mapping.get(view, view): det for view, det in observations.items()}
             if video is not None:
                 from server.video import select_video_views
 
