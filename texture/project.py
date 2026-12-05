@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
+from scipy.ndimage import distance_transform_edt
 
 from texture.glb import compute_normals
 
@@ -168,6 +170,46 @@ def project_texture(
     return texture, visible
 
 
+def _match_overlap(colors, reference, overlap):
+    """Lab istatistiklerini aynı yüzey noktalarından ölç; gölgede aşırı kazancı sınırla."""
+    samples = np.flatnonzero(overlap)[::4]
+    if len(samples) < 32:
+        return colors
+    lab = cv2.cvtColor(colors, cv2.COLOR_RGB2LAB)
+    source = lab.reshape(-1, 3)[samples]
+    target = cv2.cvtColor(reference.reshape(-1, 3)[samples, None], cv2.COLOR_RGB2LAB)[:, 0]
+    gain = np.clip(target.std(0) / np.maximum(source.std(0), 1), 0.7, 1.4)
+    shift = np.clip(target.mean(0) - source.mean(0), -32, 32)
+    # Dönüşümü 256 giriş seviyesinde bir kez hesapla.
+    center = source.mean(0)
+    lut = np.clip((np.arange(256)[:, None] - center) * gain + center + shift, 0, 255)
+    return cv2.cvtColor(cv2.LUT(lab, np.rint(lut).astype(np.uint8)[:, None]), cv2.COLOR_LAB2RGB)
+
+
+def _finish_atlas(texture, seen, surface):
+    """Küçük doku boşluklarını kendi adasının renkleriyle onar, dışa 6 px pay bırak."""
+    count, labels, boxes, _ = cv2.connectedComponentsWithStats(surface.astype(np.uint8), connectivity=4)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    for label in range(1, count):
+        x, y, w, h, _ = boxes[label]
+        rows = np.s_[y:y+h, x:x+w]
+        island = labels[rows] == label
+        known = seen[rows] & island
+        if not known.any():
+            continue
+        closed = cv2.morphologyEx(known.astype(np.uint8), cv2.MORPH_CLOSE, kernel,
+                                  borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        holes = island & ~known & (closed != 0)
+        if holes.any():
+            nearest = distance_transform_edt(~known, return_distances=False, return_indices=True)
+            source = texture[rows][tuple(nearest)]
+            texture[rows][holes] = cv2.inpaint(source, holes.astype(np.uint8), 3, cv2.INPAINT_TELEA)[holes]
+    if surface.any():
+        distance, nearest = distance_transform_edt(~surface, return_indices=True)
+        pad = (~surface) & (distance <= 6)
+        texture[pad] = texture[nearest[0][pad], nearest[1][pad]]
+
+
 def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, flame_idx=None):
     """FitResult kameralarıyla yüz renklerini görünürlük ve bakış açısına göre harmanlar."""
     verts = np.asarray(verts, dtype=np.float32)
@@ -175,19 +217,41 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
     normals = compute_normals(verts, faces, weld=flame_idx)
     weight_sum = np.zeros(atlas.triangle.shape, dtype=np.float32)
     color_sum = np.zeros((*weight_sum.shape, 3), dtype=np.float32)
-    for camera in cameras:
+    front = None
+    front_weight = None
+    for camera in sorted(cameras, key=lambda c: c["view"] != "front"):
         view = camera["view"]
+        colors = np.zeros(color_sum.shape, dtype=np.uint8)
+        weight = np.zeros_like(weight_sum)
         for y, x, rgb, facing in _visible_samples(
             verts, faces, atlas, normals, images[view], rotation=camera["R"],
             scale=camera["s"], offset=camera["t"][:2], depth_tolerance=0.001, mask=masks[view],
         ):
-            weight = np.clip(facing, 0, 1) ** 4
-            weight_sum[y, x] += weight
-            color_sum[y, x] += rgb * weight[:, None]
+            colors[y, x] = rgb
+            weight[y, x] = np.clip(facing, 0, 1) ** 4
+        supported = weight > 0
+        weight = cv2.GaussianBlur(weight, (0, 0), 2) * supported
+        if view == "front":
+            front, front_weight = colors, weight
+        elif front is not None:
+            colors = _match_overlap(colors, front, (weight > 0.1) & (front_weight > 0.1))
+        color_sum += colors * weight[:, :, None]
+        weight_sum += weight
 
     visible = weight_sum > 0
     texture = np.empty(color_sum.shape, dtype=np.uint8)
     colors = color_sum[visible] / weight_sum[visible, None]
     texture[:] = np.rint(colors.mean(axis=0)).clip(0, 255).astype(np.uint8) if colors.size else 128
     texture[visible] = np.rint(colors).clip(0, 255).astype(np.uint8)
+    if front is not None:
+        # Ön görünümde güvenle görünen orta yüzü koru. Yanaklara doğru yumuşak geç.
+        y, x = np.nonzero(front_weight > 0)
+        corners = faces[atlas.triangle[y, x]]
+        lateral = (atlas.barycentric[y, x] * verts[corners, 0]).sum(axis=1)
+        half_width = max(np.ptp(verts[:, 0]) / 2, 1e-6)
+        t = np.clip((0.78 - np.abs(lateral) / half_width) / 0.26, 0, 1)
+        alpha = (t*t*(3-2*t) * np.clip(front_weight[y, x] / 0.14, 0, 1))[:, None]
+        texture[y, x] = np.rint(front[y, x]*alpha + texture[y, x]*(1-alpha)).astype(np.uint8)
+    if visible.any():
+        _finish_atlas(texture, visible, atlas.triangle >= 0)
     return texture, visible

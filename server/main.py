@@ -12,6 +12,7 @@ varsayılanı ~/hack_data'dır.
 """
 import json
 import os
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -20,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel, Field, FiniteFloat
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -102,6 +104,28 @@ app.add_middleware(
 app.mount("/models", StaticFiles(directory=MODELS_DIR), name="models")
 
 
+class EditedMesh(BaseModel):
+    positions_m: list[tuple[FiniteFloat, FiniteFloat, FiniteFloat]] = Field(min_length=1, max_length=65536)
+
+
+@app.post("/api/models/{model_id}/difference")
+def difference(model_id: str, mesh: EditedMesh):
+    """F16: GLB POSITION sırasındaki düzenlenmiş [x,y,z] metre -> aynı sırada uzaklık (model mm)."""
+    if not re.fullmatch(r"[0-9a-f]{12}", model_id):
+        raise HTTPException(404, "Model bulunamadı.")
+    path = MODELS_DIR / model_id / "model.glb"
+    if not path.is_file():
+        raise HTTPException(404, "Model bulunamadı.")
+    base = read_glb(path, include_texture=False)["verts"]
+    if len(mesh.positions_m) != len(base):
+        raise HTTPException(422, "Köşe sayısı seçilen modelle uyuşmuyor.")
+    with np.errstate(over="ignore"):
+        mm = np.linalg.norm(np.asarray(mesh.positions_m) - base, axis=1) * 1000
+    if not np.isfinite(mm).all():
+        raise HTTPException(422, "Köşe konumları geçersiz.")
+    return {"unit": "mm", "distance_mm": mm.tolist(), "max_mm": float(mm.max())}
+
+
 @app.post("/api/check")
 def check(request: Request, image: UploadFile = File(...), slot: str = Form(...)):
     """Her fotoğraf yüklenir yüklenmez çağrılır (F2). multipart: image, slot."""
@@ -148,11 +172,10 @@ def reconstruct(
         try:
             result = pipeline.reconstruct(
                 {view: upload.file for view, upload in uploads.items() if upload is not None}, dest,
+                video=video.file if video is not None else None,
             )
         except BadPhoto as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        if video is not None:
-            result["warnings"].append("Model üretiminde fotoğraflar kullanıldı. Video desteği bekliyor.")
 
     result["model_url"] = f"/models/{model_id}/model.glb"
     result["seconds"]["total"] = time.perf_counter() - t0
