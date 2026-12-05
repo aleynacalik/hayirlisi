@@ -1,5 +1,50 @@
 const MM = 0.001  // mm -> metre
 
+// UV açılırken bir FLAME köşesi birden fazla GLB köşesine dönüşebilir.
+export function bindFlameTools(tools, flameIndices) {
+  const groups = new Map()
+  for (let i = 0; i < flameIndices.length; i++) {
+    const flameIndex = flameIndices[i]
+    const vertices = groups.get(flameIndex)
+    if (vertices) vertices.push(i)
+    else groups.set(flameIndex, [i])
+  }
+
+  const meshTools = Object.fromEntries(Object.entries(tools).map(([name, tool]) => {
+    const idx = []
+    const w = []
+    for (const [i, flameIndex] of (tool.idx ?? []).entries()) {
+      for (const vertex of groups.get(flameIndex) ?? []) {
+        idx.push(vertex)
+        w.push(tool.w[i])
+      }
+    }
+    return [name, { ...tool, idx, w }]
+  }))
+  const seams = [...groups.values()].filter(vertices => vertices.length > 1)
+  return { meshTools, seams }
+}
+
+export function weldSeamNormals(normals, seams) {
+  for (const vertices of seams) {
+    let x = 0, y = 0, z = 0
+    for (const vertex of vertices) {
+      const i = 3 * vertex
+      x += normals[i]
+      y += normals[i + 1]
+      z += normals[i + 2]
+    }
+    const length = Math.hypot(x, y, z)
+    if (length === 0) continue
+    for (const vertex of vertices) {
+      const i = 3 * vertex
+      normals[i] = x / length
+      normals[i + 1] = y / length
+      normals[i + 2] = z / length
+    }
+  }
+}
+
 /**
  * Tüm araç deformasyonlarını base pozisyonlarına uygular.
  * @param {Float32Array} base  - orijinal köşe pozisyonları (N*3, düzleştirilmiş, metre)
@@ -8,8 +53,7 @@ const MM = 0.001  // mm -> metre
  * @param {Object} anchors     - { anchorName: [x,y,z] } (metre)
  * @returns {Float32Array}     - güncellenmiş pozisyonlar
  *
- * NOT: idx dizileri geometry vertex indeksleri olarak yorumlanır.
- * GLB gelince _FLAME_IDX üzerinden FLAME->geometry eşlemesi main.js'de yapılacak.
+ * idx dizileri bindFlameTools ile GLB köşe sırasına eşlenmiş olmalı.
  */
 export function applyDeformations(base, tools, values, anchors) {
   const out = new Float32Array(base)

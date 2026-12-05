@@ -94,7 +94,7 @@ export class CompareRenderer {
 
   /**
    * Her animate() frame'inde çağrılır.
-   * activeMesh: { geometry, basePositions }
+   * activeMesh: { geometry, basePositions, baseNormals }
    */
   render(activeMesh) {
     if (this.mode === 'off' || !activeMesh) {
@@ -103,7 +103,7 @@ export class CompareRenderer {
       return
     }
 
-    const { geometry, basePositions } = activeMesh
+    const { geometry, basePositions, baseNormals } = activeMesh
     const w = window.innerWidth
     const h = window.innerHeight
     const splitX = this.mode === 'curtain'
@@ -112,12 +112,15 @@ export class CompareRenderer {
 
     // Mevcut (değiştirilmiş) pozisyonları sakla
     const modified = new Float32Array(geometry.attributes.position.array)
+    const modifiedNormals = new Float32Array(geometry.attributes.normal.array)
 
     this.renderer.setScissorTest(true)
 
     // Sol: orijinal
     geometry.attributes.position.array.set(basePositions)
     geometry.attributes.position.needsUpdate = true
+    geometry.attributes.normal.array.set(baseNormals)
+    geometry.attributes.normal.needsUpdate = true
     this.renderer.setViewport(0, 0, w, h)
     this.renderer.setScissor(0, 0, splitX, h)
     this.renderer.render(this.scene, this.camera)
@@ -125,6 +128,8 @@ export class CompareRenderer {
     // Sağ: değiştirilmiş
     geometry.attributes.position.array.set(modified)
     geometry.attributes.position.needsUpdate = true
+    geometry.attributes.normal.array.set(modifiedNormals)
+    geometry.attributes.normal.needsUpdate = true
     this.renderer.setScissor(splitX, 0, w - splitX, h)
     this.renderer.render(this.scene, this.camera)
 

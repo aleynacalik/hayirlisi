@@ -1,4 +1,4 @@
-"""UV atlası ve zayıf perspektifli tek görüntüden doku üretimi."""
+"""UV atlası, görünürlük ve fotoğraflardan doku üretimi."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -86,6 +86,53 @@ def _sample_rgb(image, pixels):
     return np.rint(top * (1 - dy) + bottom * dy).astype(np.uint8)
 
 
+def _visible_samples(
+    verts,
+    faces,
+    atlas,
+    normals,
+    image,
+    *,
+    rotation,
+    scale,
+    offset,
+    depth_tolerance,
+    mask=None,
+):
+    image = np.asarray(image)
+    rotation = np.asarray(rotation, dtype=np.float32)
+    offset = np.asarray(offset, dtype=np.float32)
+    if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
+        raise ValueError("Kaynak görüntü boş olmayan bir RGB uint8 dizi olmalı")
+    if rotation.shape != (3, 3) or offset.shape != (2,):
+        raise ValueError("Kamera dönüşü (3, 3), piksel ofseti (2,) olmalı")
+    if (not np.isfinite(rotation).all() or not np.isfinite(offset).all()
+            or not np.isfinite(scale) or scale <= 0
+            or not np.isfinite(depth_tolerance) or depth_tolerance < 0):
+        raise ValueError("Kamera değerleri ve derinlik toleransı geçersiz")
+
+    height, width = image.shape[:2]
+    if mask is not None:
+        mask = np.asarray(mask, dtype=bool)
+        if mask.shape != (height, width):
+            raise ValueError("Yüz maskesi kaynak görüntüyle aynı boyutta olmalı")
+        mask = mask.reshape(-1)
+
+    camera = verts @ rotation.T
+    pixels = camera[:, :2] * np.array([scale, -scale], dtype=np.float32) + offset
+    facing = normals @ rotation[2]
+    vertex_projection = np.column_stack((pixels, -camera[:, 2], facing))
+    depth = np.full(height * width, np.inf, dtype=np.float32)
+    for _, _, points, image_index in _projected_rows(atlas, faces, vertex_projection, height, width):
+        np.minimum.at(depth, image_index, points[:, 2])
+
+    for y, x, points, image_index in _projected_rows(atlas, faces, vertex_projection, height, width):
+        keep = (points[:, 3] > 0) & (points[:, 2] <= depth[image_index] + depth_tolerance)
+        if mask is not None:
+            keep &= mask[image_index]
+        yield y[keep], x[keep], _sample_rgb(image, points[keep, :2]), points[keep, 3]
+
+
 def project_texture(
     verts,
     faces,
@@ -106,34 +153,41 @@ def project_texture(
     yukarı, +Z kameraya doğru. scale piksel/metre, offset model orijininin
     görüntüdeki (x, y) piksel konumudur. depth_tolerance metre cinsindendir.
     """
-    image = np.asarray(image)
     verts = np.asarray(verts, dtype=np.float32)
     faces = np.asarray(faces)
-    rotation = np.asarray(rotation, dtype=np.float32)
-    offset = np.asarray(offset, dtype=np.float32)
-    if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8 or not image.size:
-        raise ValueError("Kaynak görüntü boş olmayan bir RGB uint8 dizi olmalı")
-    if rotation.shape != (3, 3) or offset.shape != (2,):
-        raise ValueError("Kamera dönüşü (3, 3), piksel ofseti (2,) olmalı")
-    if (not np.isfinite(rotation).all() or not np.isfinite(offset).all()
-            or not np.isfinite(scale) or scale <= 0
-            or not np.isfinite(depth_tolerance) or depth_tolerance < 0):
-        raise ValueError("Kamera değerleri ve derinlik toleransı geçersiz")
-
-    camera = verts @ rotation.T
-    pixels = camera[:, :2] * np.array([scale, -scale], dtype=np.float32) + offset
-    facing = compute_normals(verts, faces, weld=flame_idx) @ rotation[2]
-    vertex_projection = np.column_stack((pixels, -camera[:, 2], facing))
-    height, width = image.shape[:2]
-    depth = np.full(height * width, np.inf, dtype=np.float32)
-    for _, _, points, image_index in _projected_rows(atlas, faces, vertex_projection, height, width):
-        np.minimum.at(depth, image_index, points[:, 2])
-
+    normals = compute_normals(verts, faces, weld=flame_idx)
     visible = np.zeros(atlas.triangle.shape, dtype=bool)
     texture = np.empty((*visible.shape, 3), dtype=np.uint8)
     texture[:] = fallback_color
-    for y, x, points, image_index in _projected_rows(atlas, faces, vertex_projection, height, width):
-        keep = (points[:, 3] > 0) & (points[:, 2] <= depth[image_index] + depth_tolerance)
-        texture[y[keep], x[keep]] = _sample_rgb(image, points[keep, :2])
-        visible[y[keep], x[keep]] = True
+    for y, x, rgb, _ in _visible_samples(
+        verts, faces, atlas, normals, image,
+        rotation=rotation, scale=scale, offset=offset, depth_tolerance=depth_tolerance,
+    ):
+        texture[y, x] = rgb
+        visible[y, x] = True
+    return texture, visible
+
+
+def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, flame_idx=None):
+    """FitResult kameralarıyla yüz renklerini görünürlük ve bakış açısına göre harmanlar."""
+    verts = np.asarray(verts, dtype=np.float32)
+    faces = np.asarray(faces)
+    normals = compute_normals(verts, faces, weld=flame_idx)
+    weight_sum = np.zeros(atlas.triangle.shape, dtype=np.float32)
+    color_sum = np.zeros((*weight_sum.shape, 3), dtype=np.float32)
+    for camera in cameras:
+        view = camera["view"]
+        for y, x, rgb, facing in _visible_samples(
+            verts, faces, atlas, normals, images[view], rotation=camera["R"],
+            scale=camera["s"], offset=camera["t"][:2], depth_tolerance=0.001, mask=masks[view],
+        ):
+            weight = np.clip(facing, 0, 1) ** 4
+            weight_sum[y, x] += weight
+            color_sum[y, x] += rgb * weight[:, None]
+
+    visible = weight_sum > 0
+    texture = np.empty(color_sum.shape, dtype=np.uint8)
+    colors = color_sum[visible] / weight_sum[visible, None]
+    texture[:] = np.rint(colors.mean(axis=0)).clip(0, 255).astype(np.uint8) if colors.size else 128
+    texture[visible] = np.rint(colors).clip(0, 255).astype(np.uint8)
     return texture, visible

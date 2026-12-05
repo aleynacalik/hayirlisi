@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { applyDeformations } from './deform.js'
+import { applyDeformations, bindFlameTools, weldSeamNormals } from './deform.js'
 import { buildToolPanel } from './panel.js'
 import { buildUploadScreen } from './upload.js'
 import { CameraAnimator, buildViewBar } from './views.js'
@@ -76,16 +76,26 @@ let currentModelUrl = null
 
 function applyToMesh() {
   if (!activeMesh) return
-  const { geometry, basePositions } = activeMesh
-  const newPos = applyDeformations(basePositions, regions.tools, toolValues, anchors)
+  const { geometry, basePositions, baseNormals, meshTools, seams } = activeMesh
+  const newPos = applyDeformations(basePositions, meshTools, toolValues, anchors)
   geometry.attributes.position.array.set(newPos)
   geometry.attributes.position.needsUpdate = true
-  geometry.computeVertexNormals()
+  const normal = geometry.attributes.normal
+  if (Object.values(toolValues).some(value => value !== 0)) {
+    geometry.computeVertexNormals()
+    weldSeamNormals(normal.array, seams)
+  } else {
+    normal.array.set(baseNormals)
+  }
+  normal.needsUpdate = true
 }
 
 function registerMesh(geometry) {
   const basePositions = new Float32Array(geometry.attributes.position.array)
-  activeMesh = { geometry, basePositions }
+  const baseNormals = new Float32Array(geometry.attributes.normal.array)
+  const flameIndices = geometry.getAttribute('_flame_idx')?.array ?? []
+  const { meshTools, seams } = bindFlameTools(regions.tools, flameIndices)
+  activeMesh = { geometry, basePositions, baseNormals, meshTools, seams }
 }
 
 // --- GLB yükleme ---
