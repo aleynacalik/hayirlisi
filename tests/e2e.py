@@ -6,6 +6,16 @@ Kullanım (repo kökünden):
   python tests/e2e.py --url http://127.0.0.1:8000  # çalışan sunucuyu sınar
   python tests/e2e.py --spawn --photos C:\\hack_data\\ali   # ayrıca gerçek set: front/right45/left45 (.jpg/.jpeg/.heic/.png)
 
+İki aşama (--stage http|pipeline|all, varsayılan all):
+  http      sunucu sözleşmesi (yukarıdaki komutlar)
+  pipeline  FitResult -> doku -> GLB, sunucusuz. K2'nin gerçek texture.* koduyla çalışır.
+    python tests/e2e.py --stage pipeline                       # hızlı: küre şablonu, yapay kameralar
+    python tests/e2e.py --stage pipeline --template fake5023   # 5023 köşeli yapay FLAME benzeri şablon
+    python tests/e2e.py --stage pipeline --template flame      # gerçek assets/flame/flame.npz
+    python tests/e2e.py --stage pipeline --template flame --fit geometry.fit:fit --photos C:\\hack_data\\photos\\ali
+      --fit modül:fonksiyon  fonksiyon(images: dict[yuva, RGB uint8 dizi]) -> FitResult benzeri nesne
+                             (.verts, .cams, .images). K1'in oturtması hazır olunca buraya bağlanır.
+
 Çıkış kodu: 0 = hepsi geçti, 1 = en az biri kaldı, 2 = sunucuya ulaşılamadı.
 
 Gizlilik (CLAUDE.md): varsayılan testler yapay görüntü kullanır, gerçek yüz yok.
@@ -33,8 +43,12 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from dataclasses import dataclass, field
+import importlib
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))                    # texture.* ve geometry.* için
+sys.path.insert(0, str(REPO / "tests"))          # check_mm
 SLOTS = ("front", "right45", "left45", "right90", "left90")
 REQUIRED = ("front", "right45", "left45")
 ANCHORS = ("nasion", "rhinion", "pronasale", "subnasale", "alar_l", "alar_r")
@@ -294,7 +308,7 @@ def run_all(r: Runner, photos: Path | None) -> None:
 
 
 def find_photo(d: Path, slot: str) -> Path | None:
-    for ext in (".jpg", ".jpeg", ".JPG", ".heic", ".HEIC", ".png"):
+    for ext in (".jpg", ".jpeg", ".JPG", ".jfif", ".JFIF", ".heic", ".HEIC", ".png"):
         p = d / f"{slot}{ext}"
         if p.is_file():
             return p
@@ -302,7 +316,7 @@ def find_photo(d: Path, slot: str) -> Path | None:
 
 
 def run_photos(r: Runner, d: Path) -> None:
-    ctype = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".heic": "image/heic"}
+    ctype = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg", ".png": "image/png", ".heic": "image/heic"}
     found = {s: find_photo(d, s) for s in SLOTS}
     miss = [s for s in REQUIRED if not found[s]]
     if miss:
@@ -343,6 +357,277 @@ def run_photos(r: Runner, d: Path) -> None:
     r.case("gerçek set: /api/reconstruct", t_rec)
 
 
+# --------------------------------------------------------------------------- FitResult hattı (sunucusuz)
+# PLAN bölüm 3, K1 -> K2:  FitResult { verts float32 (5023,3) metre kanonik poz;
+#                                      cams list[{view, R(3x3), t(3), s, img_wh}];  images dict[view] RGB uint8 }
+
+PIPE_VIEWS = ("front", "right45", "left45")      # doku önceliği: ön, sonra çaprazlar
+PIPE_LIMIT_S = 60
+
+
+@dataclass
+class FitResult:
+    """PLAN'daki biçim. K1'in kendi sınıfı gelince --fit onun nesnesini de kabul eder (aynı alan adları)."""
+    verts: np.ndarray
+    cams: list
+    images: dict = field(default_factory=dict)
+
+
+def validate_fit(fit, n_expected: int | None = None) -> list[str]:
+    """K1 -> K2 sözleşmesi. Boş liste = geçerli."""
+    errs = []
+    v = np.asarray(getattr(fit, "verts", None))
+    if v.ndim != 2 or v.shape[1:] != (3,) or not v.size:
+        return [f"verts (N,3) olmalı, geldi {v.shape}"]
+    if n_expected and len(v) != n_expected:
+        errs.append(f"verts {len(v)} köşe, beklenen {n_expected}")
+    if not np.isfinite(v).all():
+        errs.append("verts sonlu değil (NaN/inf)")
+    else:
+        ext = v.max(0) - v.min(0)
+        if not (0.10 <= ext.max() <= 0.40):
+            errs.append(f"verts en büyük boyut {ext.max():.3f} m; metre biriminde 0,10-0,40 beklenir "
+                        "(mm veya cm olarak mı verilmiş?)")
+    cams = getattr(fit, "cams", None)
+    images = getattr(fit, "images", None) or {}
+    if not cams:
+        return errs + ["cams boş"]
+    seen = set()
+    for c in cams:
+        view = c.get("view")
+        seen.add(view)
+        if view not in SLOTS:
+            errs.append(f"cam view geçersiz: {view!r}")
+            continue
+        R = np.asarray(c.get("R", []), dtype=float)
+        t = np.asarray(c.get("t", []), dtype=float)
+        s = c.get("s")
+        wh = c.get("img_wh")
+        if R.shape != (3, 3) or not np.isfinite(R).all():
+            errs.append(f"{view}: R (3,3) sonlu olmalı")
+        elif np.abs(R @ R.T - np.eye(3)).max() > 1e-3 or abs(np.linalg.det(R) - 1) > 1e-3:
+            errs.append(f"{view}: R dönüş matrisi değil (R·R^T != I veya det != 1)")
+        if t.shape != (3,) or not np.isfinite(t).all():
+            errs.append(f"{view}: t (3,) sonlu olmalı")
+        if not (isinstance(s, (int, float, np.integer, np.floating)) and np.isfinite(s) and s > 0):
+            errs.append(f"{view}: s pozitif sayı olmalı (piksel/metre)")
+        if not (isinstance(wh, (list, tuple)) and len(wh) == 2 and all(isinstance(x, (int, np.integer)) and x > 0 for x in wh)):
+            errs.append(f"{view}: img_wh (genişlik, yükseklik) pozitif tamsayı olmalı")
+        elif view in images:
+            h, w = np.asarray(images[view]).shape[:2]
+            if (w, h) != tuple(wh):
+                errs.append(f"{view}: img_wh {tuple(wh)} ama görüntü {(w, h)}")
+    for view in PIPE_VIEWS:
+        if view not in seen:
+            errs.append(f"zorunlu görünüm yok: {view}")
+        elif view not in images:
+            errs.append(f"{view}: images içinde görüntü yok")
+        else:
+            im = np.asarray(images[view])
+            if im.ndim != 3 or im.shape[2] != 3 or im.dtype != np.uint8:
+                errs.append(f"{view}: görüntü RGB uint8 (H,W,3) olmalı")
+    return errs
+
+
+def cam_to_texture_args(cam: dict) -> dict:
+    """PLAN kamerası (R, t(3), s, img_wh) -> K2'nin project_texture argümanları (rotation, scale, offset(2)).
+
+    VARSAYIM (K1 ve K2 doğrulamalı): zayıf perspektif; piksel x = s·(R·v+t)ₓ + w/2, piksel y = −s·(R·v+t)ᵧ + h/2;
+    t metre; asal nokta görüntü merkezi. K2'nin ifadesi: piksel = (R·v)ₓᵧ·[s, −s] + offset, yani
+    offset = [w/2 + s·tₓ, h/2 − s·tᵧ]. t_z zayıf perspektifte kullanılmaz.
+    """
+    w, h = cam["img_wh"]
+    t, s = np.asarray(cam["t"], dtype=float), float(cam["s"])
+    return {"rotation": np.asarray(cam["R"], dtype=np.float32), "scale": s,
+            "offset": np.array([w / 2 + s * t[0], h / 2 - s * t[1]], dtype=np.float32)}
+
+
+def fake_flame_template(n: int = 5023, seed: int = 0):
+    """FLAME ile aynı köşe sayısında yapay kafa (elipsoid); gerçek yüz/FLAME verisi değildir."""
+    from scipy.spatial import ConvexHull
+    rng = np.random.default_rng(seed)
+    p = rng.normal(size=(n, 3))
+    p /= np.linalg.norm(p, axis=1, keepdims=True)
+    faces = ConvexHull(p).simplices.copy()
+    a, b, c = p[faces[:, 0]], p[faces[:, 1]], p[faces[:, 2]]
+    inward = (np.cross(b - a, c - a) * (a + b + c)).sum(1) < 0
+    faces[inward] = faces[inward][:, [0, 2, 1]]
+    if len(np.unique(faces)) != n:
+        raise RuntimeError("yapay şablonda bazı köşeler üçgen dışında kaldı")
+    return (p * np.array([0.075, 0.10, 0.09])).astype(np.float32), faces.astype(np.int64)
+
+
+def load_template(kind: str):
+    """-> (benzersiz köşeler U (N,3), glb_verts, seam_faces, uv, flame_idx, açıklama)"""
+    if kind == "sphere":
+        from texture.make_test_glb import make_uv_sphere
+        gv, faces, uv, idx = make_uv_sphere(radius=0.09)
+        U = np.zeros((int(idx.max()) + 1, 3), dtype=np.float32)
+        U[idx] = gv
+        return U, gv.astype(np.float32), faces, uv, idx, "küre (yapay, FLAME değil)"
+    from texture.make_flame_template import unwrap_template
+    if kind == "flame":
+        p = REPO / "assets" / "flame" / "flame.npz"
+        if not p.is_file():
+            raise FileNotFoundError("assets/flame/flame.npz yok (K1'den alın veya README kurulum adımlarını izleyin)")
+        with np.load(p, allow_pickle=False) as d:
+            U, f = d["v_template"].astype(np.float32), d["f"].astype(np.int64)
+        label = "gerçek FLAME şablonu"
+    else:
+        U, f = fake_flame_template()
+        label = "yapay 5023 köşeli şablon (FLAME değil)"
+    idx, seam_faces, uv = unwrap_template(U, f)
+    return U, U[idx], seam_faces, uv, idx, label
+
+
+def synth_images(seed: int = 0, size=(1200, 900)) -> dict:
+    """Yüz içermeyen yapay görüntüler (her görünüm için farklı desen)."""
+    out = {}
+    w, h = size
+    yy, xx = np.mgrid[0:h, 0:w]
+    for i, view in enumerate(PIPE_VIEWS):
+        rng = np.random.default_rng(seed + i)
+        base = np.stack([xx / w * 255, yy / h * 255, (xx + yy) / (w + h) * 255], -1).astype(np.uint8)
+        img = np.ascontiguousarray(np.roll(base, i, axis=2))
+        for _ in range(10):
+            cv2.circle(img, (int(rng.integers(0, w)), int(rng.integers(0, h))), int(rng.integers(30, 150)),
+                       tuple(int(v) for v in rng.integers(0, 255, 3)), -1)
+        out[view] = img
+    return out
+
+
+def synthetic_fit(U: np.ndarray, images: dict) -> FitResult:
+    """Yapay oturtma sonucu: ön, ±45° yaw, zayıf perspektif; model 0,7·görüntü yüksekliğini kaplar."""
+    size = max(np.ptp(U[:, k]) for k in range(3))
+    cams = []
+    for view, deg in (("front", 0.0), ("right45", -45.0), ("left45", 45.0)):
+        a = np.radians(deg)
+        R = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+        h, w = images[view].shape[:2]
+        cams.append({"view": view, "R": R, "t": np.array([0.0, 0.0, -0.5]), "s": 0.7 * h / size, "img_wh": (w, h)})
+    return FitResult(verts=U.copy(), cams=cams, images=images)
+
+
+def load_photos(d: Path) -> dict:
+    """Gerçek set: yalnız bellekte çözülür (EXIF döndürme, HEIC); hiçbir şey yazılmaz veya gösterilmez."""
+    from PIL import Image, ImageOps
+    try:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+    except ImportError:
+        pass
+    imgs = {}
+    for view in PIPE_VIEWS:
+        p = find_photo(d, view)
+        if p is None:
+            raise FileNotFoundError(f"{view} fotoğrafı yok ({d.name})")
+        im = ImageOps.exif_transpose(Image.open(p)).convert("RGB")
+        im.thumbnail((1600, 1600))
+        imgs[view] = np.asarray(im, dtype=np.uint8)
+    return imgs
+
+
+def compose_texture(glb_verts, seam_faces, atlas, flame_idx, fit):
+    """Önce ön, sonra çaprazlar: her teksel görülen ilk görünümden. K2'nin gerçek harmanı gelince ona bağlanır."""
+    from texture.project import project_texture
+    out = np.full((*atlas.triangle.shape, 3), 128, dtype=np.uint8)
+    filled = np.zeros(atlas.triangle.shape, dtype=bool)
+    valid = atlas.triangle >= 0
+    frac = {}
+    by_view = {c["view"]: c for c in fit.cams}
+    for view in PIPE_VIEWS:
+        tex, vis = project_texture(glb_verts, seam_faces, atlas, np.asarray(fit.images[view]),
+                                   flame_idx=flame_idx, **cam_to_texture_args(by_view[view]))
+        frac[view] = float((vis & valid).sum() / max(valid.sum(), 1))
+        new = vis & ~filled
+        out[new] = tex[new]
+        filled |= vis
+    frac["union"] = float((filled & valid).sum() / max(valid.sum(), 1))
+    return out, frac
+
+
+def run_pipeline(r: "Runner", a) -> None:
+    import time as _t
+    print(f"\nFitResult hattı: şablon={a.template}, doku {a.tex_size}px" + (f", fit={a.fit}" if a.fit else ", yapay kameralar"))
+    st: dict = {}
+    ctx: dict = {}
+
+    def t_template():
+        t0 = _t.perf_counter()
+        U, gv, sf, uv, idx, label = load_template(a.template)
+        ctx.update(U=U, gv=gv, sf=sf, uv=uv, idx=idx)
+        st["şablon"] = _t.perf_counter() - t0
+        n_expected = 5023 if a.template in ("flame", "fake5023") else None
+        ok = (n_expected is None or len(U) == n_expected) and len(np.unique(idx)) == len(U)
+        return ok, f"{label}: {len(U)} köşe, GLB {len(gv)} köşe (dikiş +{len(gv) - len(U)}), {len(sf)} üçgen, {st['şablon']:.1f} sn"
+    r.case("şablon yüklenir ve UV açılır (xatlas)", t_template)
+    if "U" not in ctx:
+        return
+
+    def t_fit():
+        t0 = _t.perf_counter()
+        if a.fit:
+            mod, _, fn = a.fit.partition(":")
+            images = load_photos(a.photos) if a.photos else synth_images()
+            fit = getattr(importlib.import_module(mod), fn)(images)
+            if not hasattr(fit, "images") or not getattr(fit, "images"):
+                fit.images = images
+        else:
+            fit = synthetic_fit(ctx["U"], synth_images())
+        st["fit"] = _t.perf_counter() - t0
+        ctx["fit"] = fit
+        errs = validate_fit(fit, n_expected=len(ctx["U"]))
+        return (not errs), "; ".join(errs) or f"{len(fit.cams)} kamera, {len(fit.verts)} köşe"
+    r.case("FitResult sözleşmesi (PLAN bölüm 3: verts, cams, images)", t_fit)
+    if "fit" not in ctx or validate_fit(ctx["fit"], n_expected=len(ctx["U"])):
+        return
+    fit = ctx["fit"]
+    gv = np.asarray(fit.verts, dtype=np.float32)[ctx["idx"]]
+
+    def t_texture():
+        from texture.project import build_texel_map
+        t0 = _t.perf_counter()
+        atlas = build_texel_map(ctx["sf"], ctx["uv"], size=a.tex_size)
+        tex, frac = compose_texture(gv, ctx["sf"], atlas, ctx["idx"], fit)
+        st["doku"] = _t.perf_counter() - t0
+        ctx["tex"], ctx["frac"] = tex, frac
+        problems = []
+        if not (0.02 < frac["front"] < 0.98):
+            problems.append(f"ön görünüm kapsaması {frac['front']:.0%} (0-%100 dışı bekleniyor)")
+        if frac["union"] < frac["front"] + 0.02:
+            problems.append("çapraz görünümler kapsamayı artırmıyor: kamera dönüşleri (R) yanlış veya hepsi aynı olabilir")
+        return (not problems), "; ".join(problems) or (
+            "kapsama: " + ", ".join(f"{k} {v:.0%}" for k, v in frac.items()) + f", {st['doku']:.1f} sn")
+    r.case("doku: üç görünümden kapsama artıyor", t_texture)
+    if "tex" not in ctx:
+        return
+
+    def t_glb():
+        from texture.glb import write_glb
+        t0 = _t.perf_counter()
+        with tempfile.TemporaryDirectory(prefix="e2e_pipe_") as td:
+            p = write_glb(Path(td) / "model.glb", gv, ctx["sf"], ctx["uv"], ctx["tex"], ctx["idx"])
+            st["glb"] = _t.perf_counter() - t0
+            ok, d = glb_summary(Path(p).read_bytes())
+            if not ok:
+                return False, d
+            import check_mm
+            msg = [d, f"{Path(p).stat().st_size / 1e6:.2f} MB"]
+            if a.template in ("flame", "fake5023"):
+                m = check_mm.load_flame_verts(Path(p))            # 5023 köşenin hepsi, dikiş farkı 0
+                err = float(np.abs(m.verts - np.asarray(fit.verts, dtype=np.float32)).max()) * 1000
+                msg.append(f"check_mm okudu: {m.n_glb} GLB köşesi, dikiş {m.seam_mm:.3f} mm, FitResult'tan sapma {err:.4f} mm")
+                ok = m.seam_mm <= 0.01 and err <= 0.01
+            return ok, "; ".join(msg)
+    r.case("GLB yazılır, geri okunur, FitResult ile örtüşür", t_glb)
+
+    def t_time():
+        total = sum(st.values())
+        r.timings["pipeline"] = total
+        return total <= PIPE_LIMIT_S, ", ".join(f"{k} {v:.1f}" for k, v in st.items()) + f"; toplam {total:.1f} sn (sınır {PIPE_LIMIT_S})"
+    r.case("hat süresi (şablon dahil)", t_time)
+
+
 # --------------------------------------------------------------------------- sunucu başlatma
 
 def free_port() -> int:
@@ -362,9 +647,16 @@ def main(argv=None) -> int:
     g.add_argument("--spawn", action="store_true", help="sunucuyu geçici veri klasörüyle kendisi başlatır")
     ap.add_argument("--photos", type=Path, help="front/right45/left45(.jpg/.heic) içeren klasör (repo dışında)")
     ap.add_argument("--wait", type=int, default=60, help="--spawn: sunucu hazır olana kadar bekleme (sn)")
+    ap.add_argument("--stage", choices=("http", "pipeline", "all"), default="all")
+    ap.add_argument("--template", choices=("sphere", "fake5023", "flame"), default="sphere",
+                    help="pipeline şablonu: sphere (hızlı), fake5023 (yapay 5023 köşe), flame (assets/flame/flame.npz)")
+    ap.add_argument("--fit", help="modül:fonksiyon  (K1'in oturtması); verilmezse yapay kameralar")
+    ap.add_argument("--tex-size", type=int, default=1024, help="pipeline doku boyutu (K2 varsayılanı 2048)")
     a = ap.parse_args(argv)
-    if not (a.url or a.spawn):
-        ap.error("--url veya --spawn gerekli")
+    if a.stage != "pipeline" and not (a.url or a.spawn):
+        ap.error("--url veya --spawn gerekli (sunucusuz çalışmak için --stage pipeline)")
+    if a.fit and a.template != "flame":
+        ap.error("--fit gerçek FLAME şablonu ister: --template flame")
     if a.photos:
         try:
             if REPO in a.photos.resolve().parents or a.photos.resolve() == REPO:
@@ -376,7 +668,7 @@ def main(argv=None) -> int:
     proc = tmp = None
     base = a.url
     try:
-        if a.spawn:
+        if a.spawn and a.stage != "pipeline":
             port = free_port()
             tmp = Path(tempfile.mkdtemp(prefix="e2e_data_"))
             env = dict(os.environ, HACK_DATA_DIR=str(tmp), PYTHONIOENCODING="utf-8")
@@ -402,15 +694,18 @@ def main(argv=None) -> int:
                 print(f"Sunucu {a.wait} sn içinde hazır olmadı.")
                 return 2
             print(f"Hazır ({time.time() - t0:.1f} sn).")
-        else:
+        elif a.stage != "pipeline":
             try:
                 request(base + "/openapi.json", timeout=5)
             except ConnectionError as e:
                 print(f"Sunucuya ulaşılamadı ({base}): {e}")
                 return 2
 
-        r = Runner(base)
-        run_all(r, a.photos)
+        r = Runner(base or "")
+        if a.stage in ("http", "all"):
+            run_all(r, a.photos)
+        if a.stage in ("pipeline", "all"):
+            run_pipeline(r, a)
         n_ok = sum(s == GEC for _, s, _ in r.rows)
         n_bad = sum(s == KAL for _, s, _ in r.rows)
         n_skip = sum(s == ATL for _, s, _ in r.rows)
