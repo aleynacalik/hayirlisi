@@ -1,15 +1,17 @@
-"""Görülmeyen kafa üstü, arkası ve boyun altını saç ve ten rengiyle doldurur (K2-2).
+"""Görülmeyen kafa üstü, arkası ve ense/boyun bölgesini 3D saç dokusuyla tamamlar (K2-2).
 
-Fotoğraflardan yalnızca yüzün ön/yan bölgeleri örneklenir; kafa tepesi, arkası ve
-boyun altı görünmez. Bu modül görünen pikselleri hiç bozmadan, alın üstünden
-örneklenen saç rengi ve yüz ortasından örneklenen ten rengiyle görünmeyen alanları
-yumuşak geçişle doldurur, boyun altında yumuşak sönümleme uygular.
+Fotoğraflardan yalnızca yüzün ön/yan kısımları örneklenir; kafanın tepesi ve arkası
+görünmez. Bu modül:
+  1. Görünen üst kafa/şakak piksellerinden ten rengini ayıklayarak kişinin gerçek
+     saç tonunu ve doğal açık/koyu kontrastını örnekler.
+  2. 2D UV yerine doğrudan kafanın 3D (x, y, z) yüzey koordinatlarında tepeden
+     şakaklara ve enseye akan dikişsiz saç dokusu üretir (UV dikişlerinde kırılma olmaz).
+  3. Fotoğrafta görünen sınırdan 3D mesafe (cKDTree) ile yumuşak geçiş yapar;
+     ense çizgisinde saçtan ten rengine, boyun altında yumuşak sönümlemeye geçer.
 
 Kullanım:
     from texture.fill_head import fill_head
 
-    filled = fill_head(texture, visible_mask)
-    # İsteğe bağlı 3D konum bilgisiyle (daha isabetli alın/arka kafa/boyun ayrımı):
     filled = fill_head(texture, visible_mask, verts=verts, faces=faces, atlas=atlas)
 
 Desen doğrulaması (gerçek yüz yok):
@@ -21,12 +23,14 @@ import time
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt, gaussian_filter, zoom
+from scipy.spatial import cKDTree
 
 
-def _smoothstep(x: np.ndarray, edge0: float, edge1: float) -> np.ndarray:
-    if edge1 == edge0:
-        return (x >= edge1).astype(np.float32)
-    t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+def _smoothstep(x: np.ndarray, edge0, edge1) -> np.ndarray:
+    denom = np.asarray(edge1, dtype=np.float32) - np.asarray(edge0, dtype=np.float32)
+    safe = np.where(np.abs(denom) < 1e-12, 1.0, denom)
+    t = np.clip((x - edge0) / safe, 0.0, 1.0)
+    t = np.where(np.abs(denom) < 1e-12, (x >= edge1).astype(np.float32), t)
     return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
 
 
@@ -52,12 +56,237 @@ def _fast_blur_rgb(img: np.ndarray, sigma: float = 12.0, ds: int = 4) -> np.ndar
     return out
 
 
-def _organic_hair_grain(h: int, w: int, seed: int) -> np.ndarray:
-    """Düz renk blok hissini kırmak için hafif, pürüzsüz saç doku varyasyonu (-1..+1)."""
+def _sample_skin_and_hair_3d(
+    tex: np.ndarray,
+    sy: np.ndarray,
+    sx: np.ndarray,
+    pos: np.ndarray,
+    vis_s: np.ndarray,
+    y_min: float,
+    y_span: float,
+    z_mid: float,
+    x_half: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Görünen 3D bölgelerden ten rengini ve (ten renginden ayrılmış) saç paletini çıkarır."""
+    px = pos[:, 0]
+    py = pos[:, 1]
+    pz = pos[:, 2]
+
+    # 1) Ten rengi: yüzün orta bandı, orta parlaklık dilimi (göz/sakal/parlama dışlanır)
+    face_band = (
+        vis_s
+        & (py >= y_min + 0.34 * y_span)
+        & (py <= y_min + 0.68 * y_span)
+        & (pz >= z_mid)
+        & (np.abs(px) <= 0.68 * x_half)
+    )
+    skin_src = tex[sy[face_band], sx[face_band]] if face_band.sum() >= 64 else tex[sy[vis_s], sx[vis_s]]
+    skin_f = skin_src.astype(np.float32)
+    lum_s = skin_f @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    p40, p82 = np.percentile(lum_s, [40, 82])
+    mid_s = (lum_s >= p40) & (lum_s <= p82)
+    skin_color = np.median(skin_f[mid_s] if mid_s.sum() >= 16 else skin_f, axis=0).astype(np.float32)
+
+    # 2) Saç bölgesi: görünen kafa tepesi + üst şakaklar (alın tenini renk uzaklığıyla ayıkla)
+    hair_band = vis_s & (
+        (py >= y_min + 0.72 * y_span)
+        | ((py >= y_min + 0.50 * y_span) & (np.abs(px) >= 0.56 * x_half))
+    )
+    hair_src = tex[sy[hair_band], sx[hair_band]] if hair_band.sum() >= 64 else tex[sy[vis_s], sx[vis_s]]
+    hair_f = hair_src.astype(np.float32)
+
+    # Alın ten renginden en uzak %45 piksel gerçek saç rengini (siyah/kumral/sarışın/kır) yakalar
+    skin_dist = np.linalg.norm(hair_f - skin_color[None, :], axis=1)
+    cut = float(np.percentile(skin_dist, 55))
+    cand = hair_f[skin_dist >= cut] if (skin_dist >= cut).sum() >= 32 else hair_f
+
+    # Beyaz duvar halesi kaçmışsa aşırı parlak pikselleri dışla
+    lum_h = cand @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    p10, p85 = np.percentile(lum_h, [10, 85])
+    clean = cand[(lum_h >= p10) & (lum_h <= p85)]
+    if len(clean) < 16:
+        clean = cand
+
+    hair_base = np.median(clean, axis=0).astype(np.float32)
+    hair_dark = np.percentile(clean, 18, axis=0).astype(np.float32)
+    hair_light = np.percentile(clean, 82, axis=0).astype(np.float32)
+
+    # Doğal tel kontrastı için alt/üst sınırları dengeli tut (ne düz plastik ne gürültülü)
+    hair_dark = np.clip(np.minimum(hair_dark, hair_base - 8.0), np.maximum(6.0, hair_base - 34.0), hair_base)
+    hair_light = np.clip(np.maximum(hair_light, hair_base + 7.0), hair_base, np.minimum(245.0, hair_base + 30.0))
+    return skin_color, hair_base, hair_dark, hair_light
+
+
+def _hair_strands_3d(
+    pts: np.ndarray,
+    center: np.ndarray,
+    y_min: float,
+    y_span: float,
+    seed: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """3D kafa yüzeyinde tepeden enseye ve şakaklara akan dikişsiz saç dokusu (-1..+1).
+
+    Doğrudan 3D küresel koordinatlarda değerlendirildiği için UV adaları arasında
+    hiçbir dikiş kırılması oluşmaz.
+    """
+    d = pts - center[None, :]
+    r = np.linalg.norm(d, axis=1) + 1e-6
+    dn = d / r[:, None]
+
+    # Küresel koordinatlar: azimut (arkada 0, yanlarda ±pi/2), yükseklik (tepede +pi/2)
+    az = np.arctan2(dn[:, 0], -dn[:, 2]).astype(np.float32)
+    el = np.arcsin(np.clip(dn[:, 1], -1.0, 1.0)).astype(np.float32)
+    # Tepe kutbunda (|el| -> pi/2) çizgilerin büzülmesini yumuşat
+    pole_fade = np.clip(np.cos(el) / 0.35, 0.15, 1.0).astype(np.float32)
+
+    # Hafif doğal dalga / saç akış eğimi
+    az_flow = az + 0.032 * np.sin(5.5 * el + 1.8 * az) + 0.014 * np.sin(11.0 * el - 3.7 * az)
+
+    rng = np.random.default_rng(seed)
+
+    # 1) Orta ölçekli saç tutamları (doğal hacim ve gölge geçişi)
+    clumps = np.zeros(len(pts), dtype=np.float32)
+    for freq, amp in ((13.0, 0.34), (21.0, 0.28), (34.0, 0.22), (47.0, 0.16)):
+        ph = float(rng.uniform(0.0, 2.0 * np.pi))
+        ef = float(rng.uniform(2.0, 4.5))
+        ep = float(rng.uniform(0.0, 2.0 * np.pi))
+        clumps += amp * np.sin(freq * az_flow + ph) * (0.65 + 0.35 * np.cos(ef * el + ep))
+
+    # 2) İnce yönlü saç telleri (tepeden aşağı uzanan yüksek frekanslı akış)
+    strands = np.zeros(len(pts), dtype=np.float32)
+    for freq, amp in ((67.0, 0.28), (103.0, 0.24), (151.0, 0.20), (211.0, 0.16), (293.0, 0.12)):
+        ph = float(rng.uniform(0.0, 2.0 * np.pi))
+        ef = float(rng.uniform(3.0, 7.5))
+        ep = float(rng.uniform(0.0, 2.0 * np.pi))
+        strands += amp * np.sin(freq * az_flow + 0.45 * np.sin(ef * el + ep) + ph)
+
+    # Tepe merkezinde hafif dairesel tüy dokusu (kutup büzülmesini gizler)
+    crown_tex = 0.35 * np.sin(95.0 * dn[:, 0] + 65.0 * dn[:, 2]) * np.cos(85.0 * dn[:, 2] - 45.0 * dn[:, 0])
+
+    pattern = (0.48 * clumps + 0.52 * strands) * pole_fade + (1.0 - pole_fade) * crown_tex
+    pattern = np.clip(pattern * 1.15, -1.0, 1.0).astype(np.float32)
+
+    # Kafa üstünde hafif doğal ışık, ense/kulak arkasında hafif gölge
+    y_norm = np.clip((pts[:, 1] - y_min) / max(y_span, 1e-6), 0.0, 1.0).astype(np.float32)
+    shading = (0.86 + 0.20 * _smoothstep(y_norm, 0.35, 0.95)).astype(np.float32)
+    return pattern, shading
+
+
+def _fill_head_3d(
+    tex: np.ndarray,
+    vis: np.ndarray,
+    surface: np.ndarray,
+    verts: np.ndarray,
+    faces: np.ndarray,
+    atlas,
+    *,
+    feather_m: float = 0.024,
+    texture_grain: float = 1.0,
+    seed: int = 0,
+) -> np.ndarray:
+    """3D geometri + TexelMap ile dikişsiz kafa üstü/arkası saç sentezi ve ense geçişi."""
+    out = tex.copy()
+    sy, sx = np.nonzero(surface)
+    if not len(sy):
+        return out
+
+    corners = faces[atlas.triangle[sy, sx]]
+    pos = (atlas.barycentric[sy, sx, :, None] * verts[corners]).sum(axis=1).astype(np.float32)
+    vis_s = vis[sy, sx]
+    if not vis_s.any() or vis_s.all():
+        return out
+
+    y_min, y_max = float(verts[:, 1].min()), float(verts[:, 1].max())
+    z_min, z_max = float(verts[:, 2].min()), float(verts[:, 2].max())
+    y_span = max(y_max - y_min, 1e-4)
+    z_span = max(z_max - z_min, 1e-4)
+    z_mid = z_min + 0.48 * z_span
+    x_half = max(abs(float(verts[:, 0].min())), abs(float(verts[:, 0].max())), 1e-4)
+
+    skin_color, hair_base, hair_dark, hair_light = _sample_skin_and_hair_3d(
+        tex, sy, sx, pos, vis_s, y_min, y_span, z_mid, x_half
+    )
+
+    unseen_s = ~vis_s
+    uy, ux = sy[unseen_s], sx[unseen_s]
+    upos = pos[unseen_s]
+
+    # Yalnız kafa tepesi, şakak arkası ve baş arkası/enseye uygula;
+    # ön yüzün ortasındaki görünmeyen iç delikler (burun deliği/ağız) ten renginde kalır.
+    front_inner = (upos[:, 2] > z_mid + 0.06 * z_span) & (upos[:, 1] < y_min + 0.70 * y_span) & (np.abs(upos[:, 0]) < 0.62 * x_half)
+    apply_mask = ~front_inner
+    if not apply_mask.any():
+        return out
+
+    ay, ax = uy[apply_mask], ux[apply_mask]
+    apos = upos[apply_mask]
+
+    # Doğal kafa saçı + eğrisel ense saç çizgisi maskesi
+    # Arkada ense ortasında y ≈ 0.36, kulak arkasına doğru hafif kıvrımlı (0.33)
+    x_rel = np.clip(np.abs(apos[:, 0]) / x_half, 0.0, 1.0)
+    nape_y = y_min + (0.37 - 0.04 * (x_rel ** 2)) * y_span
+
+    crown_w = _smoothstep(apos[:, 1], y_min + 0.68 * y_span, y_min + 0.84 * y_span)
+    back_w = _smoothstep(-apos[:, 2], -(z_mid + 0.03 * z_span), -(z_mid - 0.06 * z_span))
+    above_nape = _smoothstep(apos[:, 1], nape_y - 0.04 * y_span, nape_y + 0.06 * y_span)
+    hair_w = np.clip(np.maximum(crown_w, back_w * above_nape), 0.0, 1.0).astype(np.float32)
+
+    # 3D dikişsiz saç telleri sentezi
+    head_center = np.array([0.0, y_min + 0.58 * y_span, z_min + 0.45 * z_span], dtype=np.float32)
+    pattern, shading = _hair_strands_3d(apos, head_center, y_min, y_span, seed=seed)
+    strength = float(np.clip(texture_grain, 0.0, 1.5))
+    pat = np.clip(pattern * strength, -1.0, 1.0)[:, None]
+
+    pos_part = np.maximum(pat, 0.0)
+    neg_part = np.maximum(-pat, 0.0)
+    hair_rgb = (
+        hair_base[None, :]
+        + pos_part * (hair_light - hair_base)[None, :]
+        + neg_part * (hair_dark - hair_base)[None, :]
+    ) * shading[:, None]
+
+    # Ense ve boyun altı yumuşak sönümleme
+    neck_fade = (0.52 + 0.48 * _smoothstep(apos[:, 1], y_min, y_min + 0.18 * y_span))[:, None]
+    nape_skin = skin_color[None, :] * (0.92 * neck_fade)
+    target_rgb = hair_w[:, None] * hair_rgb + (1.0 - hair_w[:, None]) * nape_skin
+
+    # Fotoğrafta görünen sınırdan 3D mesafe ile yumuşak geçiş (UV dikişlerinden bağımsız!)
+    vis_idx = np.flatnonzero(vis_s)
+    step = max(1, len(vis_idx) // 8000)
+    sample_idx = vis_idx[::step]
+    vis_pts = pos[sample_idx]
+    # Görünen örneklere hafif bulanık doku kullan ki tek piksel gürültüsü yayılmadan geçiş yapsın
+    tex_soft = _fast_blur_rgb(tex.astype(np.float32), sigma=6.0, ds=4)
+    vis_rgb = tex_soft[sy[sample_idx], sx[sample_idx]]
+
+    tree = cKDTree(vis_pts)
+    dist_3d, nn = tree.query(apos, k=1, workers=-1)
+    edge_rgb = vis_rgb[nn]
+
+    # Saçta ~2 cm, ten/ensede ~3 cm boyunca yumuşak harmanla
+    f_dist = feather_m * (0.85 + 0.35 * (1.0 - hair_w))
+    blend = _smoothstep(dist_3d.astype(np.float32), 0.0, 1.0) if f_dist is None else np.clip(
+        dist_3d.astype(np.float32) / np.maximum(f_dist, 1e-4), 0.0, 1.0
+    )
+    blend = (blend * blend * (3.0 - 2.0 * blend))[:, None]
+
+    final_rgb = (1.0 - blend) * edge_rgb + blend * target_rgb
+    out[ay, ax] = np.rint(np.clip(final_rgb, 0.0, 255.0)).astype(np.uint8)
+
+    # Tüm boş UV arka planını en yakın yüzey kenarıyla doldur (mipmap sızmasını sıfırlar)
+    if surface.any() and not surface.all():
+        nearest = distance_transform_edt(~surface, return_distances=False, return_indices=True)
+        pad = ~surface
+        out[pad] = out[nearest[0][pad], nearest[1][pad]]
+
+    return out
+
+
+def _organic_hair_grain_2d(h: int, w: int, seed: int) -> np.ndarray:
+    """2D yedek mod için hafif yönlü saç dokusu (-1..+1)."""
     rng = np.random.default_rng(seed)
     gh, gw = max(32, h // 8), max(32, w // 8)
     coarse = rng.normal(0.0, 1.0, size=(gh, gw)).astype(np.float32)
-    # Hafif yönlü (dikey/eğik) yumuşatma -> ince tel dokusu hissi
     coarse = gaussian_filter(coarse, sigma=(2.4, 0.8), mode="wrap")
     std = float(coarse.std())
     if std > 1e-6:
@@ -66,90 +295,54 @@ def _organic_hair_grain(h: int, w: int, seed: int) -> np.ndarray:
     return zoom(coarse, (h / gh, w / gw), order=1)[:h, :w].astype(np.float32)
 
 
-def _regions_from_3d(
-    visible: np.ndarray,
-    verts: np.ndarray,
-    faces: np.ndarray,
-    atlas,
-    texture: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """3D teksel konumlarından saç/ten rengi, saç maskesi ve boyun sönümünü üretir."""
-    h, w = visible.shape
-    surface = atlas.triangle >= 0
-    pos = np.zeros((h, w, 3), dtype=np.float32)
-    sy, sx = np.nonzero(surface)
-    corners = faces[atlas.triangle[sy, sx]]
-    pos[sy, sx] = (atlas.barycentric[sy, sx, :, None] * verts[corners]).sum(axis=1)
-
-    vis_surf = visible & surface
-    if not vis_surf.any():
-        vis_surf = visible
-
-    y_vis = pos[:, :, 1][vis_surf]
-    z_vis = pos[:, :, 2][vis_surf]
-    y_lo, y_hi = float(np.percentile(y_vis, 5)), float(np.percentile(y_vis, 98))
-    y_span = max(y_hi - y_lo, 1e-4)
-    z_mid = float(np.percentile(z_vis, 45))
-
-    # Saç örneği: görünen yüzün en üst şeridi (alın üstü / saç çizgisi)
-    hair_band = vis_surf & (pos[:, :, 1] >= y_hi - 0.16 * y_span)
-    skin_band = vis_surf & (pos[:, :, 1] >= y_lo + 0.25 * y_span) & (pos[:, :, 1] <= y_lo + 0.72 * y_span)
-
-    hair_px = texture[hair_band] if hair_band.sum() >= 16 else texture[vis_surf]
-    skin_px = texture[skin_band] if skin_band.sum() >= 16 else texture[vis_surf]
-
-    # Alın üstü şeridinde cilt ve saç karışık olabilir: daha koyu %40 dilim saç rengini iyi yakalar
-    lum = hair_px.astype(np.float32) @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
-    dark_cut = np.percentile(lum, 45)
-    dark_sel = lum <= dark_cut
-    hair_color = np.median(hair_px[dark_sel] if dark_sel.sum() >= 8 else hair_px, axis=0).astype(np.float32)
-    skin_color = np.median(skin_px, axis=0).astype(np.float32)
-
-    # Saç maskesi: kafa tepesi (y yüksek) + kafa arkası (z düşük, ense üstü)
-    y_all = pos[:, :, 1]
-    z_all = pos[:, :, 2]
-    crown_w = _smoothstep(y_all, y_lo + 0.68 * y_span, y_lo + 0.92 * y_span)
-    back_z = _smoothstep(-z_all, -(z_mid + 0.01), -(z_mid - 0.03))
-    above_nape = _smoothstep(y_all, y_lo + 0.08 * y_span, y_lo + 0.35 * y_span)
-    hair_w = np.clip(np.maximum(crown_w, back_z * above_nape), 0.0, 1.0)
-
-    # Boyun altı yumuşak sönümleme: en alt %18 şerit yumuşakça koyulaşır
-    y_mesh_min = float(verts[:, 1].min())
-    neck_fade = 0.38 + 0.62 * _smoothstep(y_all, y_mesh_min, y_mesh_min + 0.18 * y_span)
-    return hair_color, skin_color, hair_w, neck_fade
-
-
-def _regions_from_2d(
-    visible: np.ndarray,
-    texture: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Yalnız 2D doku ve görünürlük maskesinden saç/ten rengi ve bölgesel maskeleri üretir."""
-    h, w = visible.shape
-    vy, _ = np.nonzero(visible)
+def _fill_head_2d(
+    tex: np.ndarray,
+    vis: np.ndarray,
+    surface: np.ndarray,
+    *,
+    feather_px: float = 28.0,
+    pad_px: int = 6,
+    texture_grain: float = 0.04,
+    seed: int = 0,
+) -> np.ndarray:
+    """3D geometri verilmediğinde yalnız 2D doku + maske ile çalışan yedek doldurucu."""
+    out = tex.copy()
+    h, w = vis.shape
+    vy, _ = np.nonzero(vis)
     r_min, r_max = int(vy.min()), int(vy.max())
     r_span = max(r_max - r_min, 1)
-
     rows = np.arange(h, dtype=np.float32)[:, None]
 
-    # Üst şeritten saç, orta-alt şeritten ten rengi örnekle
-    hair_band = visible & (rows <= r_min + 0.18 * r_span)
-    skin_band = visible & (rows >= r_min + 0.25 * r_span) & (rows <= r_min + 0.75 * r_span)
+    hair_band = vis & (rows <= r_min + 0.18 * r_span)
+    skin_band = vis & (rows >= r_min + 0.25 * r_span) & (rows <= r_min + 0.75 * r_span)
+    hair_color = np.median(tex[hair_band] if hair_band.sum() >= 16 else tex[vis], axis=0).astype(np.float32)
+    skin_color = np.median(tex[skin_band] if skin_band.sum() >= 16 else tex[vis], axis=0).astype(np.float32)
 
-    hair_px = texture[hair_band] if hair_band.sum() >= 16 else texture[visible]
-    skin_px = texture[skin_band] if skin_band.sum() >= 16 else texture[visible]
-
-    hair_color = np.median(hair_px, axis=0).astype(np.float32)
-    skin_color = np.median(skin_px, axis=0).astype(np.float32)
-
-    # Üst yarıya doğru saç, alt yarıya doğru ten/boyun (yumuşak dikey geçiş)
     row_norm = np.broadcast_to(rows / max(h - 1, 1), (h, w))
     top_cut = (r_min + 0.45 * r_span) / max(h - 1, 1)
     hair_w = 1.0 - _smoothstep(row_norm, max(0.0, top_cut - 0.15), min(1.0, top_cut + 0.15))
-
-    # Alt kenarda (boyun altı) yumuşak sönümleme
     neck_start = min(0.95, (r_min + 0.85 * r_span) / max(h - 1, 1))
     neck_fade = 1.0 - 0.55 * _smoothstep(row_norm, neck_start, 1.0)
-    return hair_color, skin_color, hair_w, neck_fade
+
+    dist, nearest = distance_transform_edt(~vis, return_indices=True)
+    edge_smooth = _fast_blur_rgb(tex[nearest[0], nearest[1]].astype(np.float32), sigma=max(feather_px * 0.45, 4.0))
+    blend = _smoothstep(dist.astype(np.float32), 0.0, max(float(feather_px), 1.0))
+
+    far_rgb = hair_w[:, :, None] * hair_color[None, None, :] + (1.0 - hair_w[:, :, None]) * skin_color[None, None, :]
+    if texture_grain > 0.0:
+        grain = _organic_hair_grain_2d(h, w, seed)
+        amp = (texture_grain * 255.0) * (hair_w * blend)
+        far_rgb = far_rgb + grain[:, :, None] * amp[:, :, None]
+
+    filled = ((1.0 - blend[:, :, None]) * edge_smooth + blend[:, :, None] * far_rgb) * neck_fade[:, :, None]
+    unseen = (~vis) & surface
+    out[unseen] = np.rint(np.clip(filled[unseen], 0.0, 255.0)).astype(np.uint8)
+
+    if surface.any() and not surface.all() and pad_px > 0:
+        s_dist, s_near = distance_transform_edt(~surface, return_indices=True)
+        pad = (~surface) & (s_dist <= pad_px)
+        out[pad] = out[s_near[0][pad], s_near[1][pad]]
+    return out
 
 
 def fill_head(
@@ -161,24 +354,15 @@ def fill_head(
     faces: np.ndarray | None = None,
     atlas=None,
     feather_px: float = 28.0,
+    feather_m: float = 0.024,
     pad_px: int = 6,
-    texture_grain: float = 0.04,
+    texture_grain: float = 1.0,
     seed: int = 0,
 ) -> np.ndarray:
-    """Görülmeyen kafa üstü, arkası ve boyun altını yumuşak geçişle doldurur.
+    """Görülmeyen kafa üstü, arkası ve boyun altını doğal saç ve ten dokusuyla doldurur.
 
-    Parametreler:
-        texture       (H, W, 3) uint8 RGB doku
-        visible_mask  (H, W) bool; fotoğraflardan doldurulan pikseller True
-        surface_mask  (H, W) bool veya None; UV adalarının içi (yoksa tüm doku)
-        verts, faces, atlas  İsteğe bağlı 3D geometri ve TexelMap; verilirse
-                      alın üstü / arka kafa / boyun ayrımı 3D konumla yapılır
-        feather_px    görünen sınırdan dolgu rengine yumuşak geçiş genişliği (px)
-        pad_px        surface_mask dışında bırakılacak kenar payı (px)
-        texture_grain saç bölgesinde hafif organik varyasyon şiddeti (0 = kapalı)
-
-    Dönen:
-        (H, W, 3) uint8 RGB doldurulmuş doku (görünen pikseller aynen korunur)
+    `verts`, `faces` ve `atlas` verilirse 3D küresel saç akışı ve 3D yumuşak geçiş kullanır;
+    verilmezse 2D doku + görünürlük maskesiyle çalışır. Görünen pikseller aynen korunur.
     """
     tex = np.asarray(texture)
     if tex.ndim != 3 or tex.shape[2] != 3 or tex.dtype != np.uint8:
@@ -188,9 +372,8 @@ def fill_head(
     if vis.shape != tex.shape[:2]:
         raise ValueError(f"visible_mask {tex.shape[:2]} olmalı, gelen {vis.shape}")
 
-    out = tex.copy()
     if not vis.any() or vis.all():
-        return out
+        return tex.copy()
 
     h, w = vis.shape
     if surface_mask is None and atlas is not None:
@@ -202,42 +385,28 @@ def fill_head(
     else:
         surface = np.ones((h, w), dtype=bool)
 
-    use_3d = verts is not None and faces is not None and atlas is not None
-    if use_3d:
-        hair_color, skin_color, hair_w, neck_fade = _regions_from_3d(
-            vis, np.asarray(verts, dtype=np.float32), np.asarray(faces, dtype=np.int64), atlas, tex
+    if verts is not None and faces is not None and atlas is not None:
+        return _fill_head_3d(
+            tex,
+            vis,
+            surface,
+            np.asarray(verts, dtype=np.float32),
+            np.asarray(faces, dtype=np.int64),
+            atlas,
+            feather_m=feather_m,
+            texture_grain=texture_grain,
+            seed=seed,
         )
-    else:
-        hair_color, skin_color, hair_w, neck_fade = _regions_from_2d(vis, tex)
 
-    # En yakın görünen kenar rengi + uzaklık (görünmeyen alan için)
-    dist, nearest = distance_transform_edt(~vis, return_indices=True)
-    nearest_rgb = tex[nearest[0], nearest[1]].astype(np.float32)
-    edge_smooth = _fast_blur_rgb(nearest_rgb, sigma=max(feather_px * 0.45, 4.0))
-
-    # Sınırdan uzaklaştıkça en yakın kenar renginden hedef saç/ten rengine yumuşak geçiş
-    blend = _smoothstep(dist.astype(np.float32), 0.0, max(float(feather_px), 1.0))
-
-    far_rgb = hair_w[:, :, None] * hair_color[None, None, :] + (1.0 - hair_w[:, :, None]) * skin_color[None, None, :]
-    if texture_grain > 0.0:
-        grain = _organic_hair_grain(h, w, seed)
-        # Saç bölgesinde hafif organik pürüz (kenarda 0, içerde yumuşak)
-        amp = (texture_grain * 255.0) * (hair_w * blend)
-        far_rgb = far_rgb + grain[:, :, None] * amp[:, :, None]
-
-    filled = (1.0 - blend[:, :, None]) * edge_smooth + blend[:, :, None] * far_rgb
-    filled *= neck_fade[:, :, None]
-
-    unseen = (~vis) & surface
-    out[unseen] = np.rint(np.clip(filled[unseen], 0.0, 255.0)).astype(np.uint8)
-
-    # UV adalarının dışına mipmap sızmasını önleyen kenar payı
-    if surface.any() and not surface.all() and pad_px > 0:
-        s_dist, s_near = distance_transform_edt(~surface, return_indices=True)
-        pad = (~surface) & (s_dist <= pad_px)
-        out[pad] = out[s_near[0][pad], s_near[1][pad]]
-
-    return out
+    return _fill_head_2d(
+        tex,
+        vis,
+        surface,
+        feather_px=feather_px,
+        pad_px=pad_px,
+        texture_grain=min(texture_grain, 0.06),
+        seed=seed,
+    )
 
 
 # ── Desen dokusuyla doğrulama (gerçek yüz yok) ────────────────────────────────
@@ -245,14 +414,12 @@ def fill_head(
 def _make_pattern_texture(size: int) -> tuple[np.ndarray, np.ndarray]:
     """Yüz içermeyen yapay desen dokusu + ortada görünürlük maskesi üretir."""
     yy, xx = np.mgrid[0:size, 0:size]
-    tex = np.full((size, size, 3), 128, dtype=np.uint8)  # görünmeyen alan gri (128)
+    tex = np.full((size, size, 3), 128, dtype=np.uint8)
 
-    # Ortada yapay yüz bölgesi maskesi (elips)
     cy, cx = size * 0.52, size * 0.5
     ry, rx = size * 0.30, size * 0.26
     vis = (((yy - cy) / ry) ** 2 + ((xx - cx) / rx) ** 2) <= 1.0
 
-    # Görünen üst kısım koyu kahve (saç çizgisi deseni), orta/alt kısım sıcak ten deseni
     top_band = yy < (cy - ry * 0.45)
     checker = (((xx // 16) + (yy // 16)) % 2).astype(np.int16) * 8 - 4
     skin = np.clip(np.array([210, 168, 142])[None, None, :] + checker[:, :, None], 0, 255).astype(np.uint8)
@@ -271,26 +438,20 @@ def _self_test() -> None:
         dt = time.perf_counter() - t0
 
         assert out.shape == tex.shape and out.dtype == np.uint8
-        # 1) Görünen pikseller birebir korunmalı
         assert np.array_equal(out[vis], tex[vis]), "görünen pikseller değişmiş"
-        # 2) Görünmeyen alanda düz gri (128,128,128) boşluk kalmamalı
         gray_gap = (~vis) & (out[:, :, 0] == 128) & (out[:, :, 1] == 128) & (out[:, :, 2] == 128)
         assert gray_gap.mean() < 1e-4, f"doldurulmamış gri piksel oranı yüksek: {gray_gap.mean():.4f}"
-        # 3) Üst görünmeyen alan koyu saç rengine yakın, alt kısım ten/boyun sönümüne yakın olmalı
         top_mean = out[: size // 8, :, :].mean()
         mid_skin = tex[vis].mean()
-        assert top_mean < mid_skin * 0.75, f"üst bölge saç rengiyle dolmamış (top={top_mean:.1f}, mid={mid_skin:.1f})"
-        # 4) Boyun altı en alt şerit üst boyundan daha koyu (yumuşak sönümleme)
+        assert top_mean < mid_skin * 0.75
         neck_upper = out[int(size * 0.86), :, :].mean()
         neck_bottom = out[size - 1, :, :].mean()
-        assert neck_bottom < neck_upper, "boyun altında yumuşak sönümleme yok"
-        print(f"  desen {size}x{size}: süre={dt*1000:.1f} ms, üst_ort={top_mean:.1f}, boyun_alt={neck_bottom:.1f}/{neck_upper:.1f}")
+        assert neck_bottom < neck_upper
+        print(f"  2D desen {size}x{size}: süre={dt*1000:.1f} ms, üst_ort={top_mean:.1f}, boyun={neck_bottom:.1f}/{neck_upper:.1f}")
 
-    # Boş ve tam maske kenar durumları çökmemeli
     dummy = np.full((64, 64, 3), 100, dtype=np.uint8)
     assert np.array_equal(fill_head(dummy, np.zeros((64, 64), bool)), dummy)
     assert np.array_equal(fill_head(dummy, np.ones((64, 64), bool)), dummy)
-
     print("GEÇTİ: fill_head desen testlerini geçti.")
 
 

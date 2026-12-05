@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 
 from geometry.subdivide import loop_subdivide, vertex_parents
+from texture.fill_head import fill_head
 from texture.glb import read_glb, write_glb
 from texture.make_flame_template import build_template
 from texture.occlusion import apply_occlusion, shade_factor, vertex_openness
@@ -296,6 +297,8 @@ class Reconstructor:
         )
         if not visible.any():
             raise BadPhoto("Fotoğraflar modele yansıtılamadı. Yüzü kadrajın ortasına alıp tekrar deneyin.")
+        # Fotoğrafta görünmeyen kafa tepesi, arkası ve enseyi 3D saç dokusuyla yumuşakça tamamla.
+        texture = fill_head(texture, visible, verts=verts, faces=self.faces, atlas=self.atlas)
         # Burun deliğinin içi fotoğraflarda görünmez; ten rengiyle dolup ışıkta parlamasın.
         nose_region = np.zeros(len(fit.verts), bool)
         nose_region[nose_mask(fit.verts.astype(np.float64))[0]] = True
