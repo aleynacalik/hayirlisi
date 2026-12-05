@@ -2,15 +2,25 @@
 // Her araç değişiminde push(), geri al için undo() çağrılır.
 
 const MAX = 50
+const COALESCE_MS = 400
 
 export class HistoryManager {
   constructor() {
-    this._stack = []  // [ { name, oldVal, newVal } ]
+    this._stack = []  // [ { name, oldVal, newVal, time } ]
   }
 
   push(name, oldVal, newVal) {
     if (oldVal === newVal) return
-    this._stack.push({ name, oldVal, newVal })
+    const now = Date.now()
+    const last = this._stack[this._stack.length - 1]
+    // Aynı slider'ın drag sırasında ürettiği birçok küçük adımı tek entry'de birleştir.
+    if (last && last.name === name && now - last.time < COALESCE_MS) {
+      last.newVal = newVal
+      last.time = now
+      if (last.oldVal === newVal) this._stack.pop()
+      return
+    }
+    this._stack.push({ name, oldVal, newVal, time: now })
     if (this._stack.length > MAX) this._stack.shift()
   }
 

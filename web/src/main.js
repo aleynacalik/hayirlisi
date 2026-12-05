@@ -136,8 +136,8 @@ const btnNew     = document.getElementById('btn-new')
 const btnMeasure = document.getElementById('btn-measure')
 const btnDiff    = document.getElementById('btn-diff')
 
-const COMPARE_MODES  = ['off', 'split']
-const COMPARE_LABELS = { off: 'Karşılaştır', split: 'Yan Yana' }
+const COMPARE_MODES  = ['off', 'split', 'curtain']
+const COMPARE_LABELS = { off: 'Karşılaştır', split: 'Yan Yana', curtain: 'Perde' }
 let compareIdx = 0
 
 btnCompare?.addEventListener('click', () => {

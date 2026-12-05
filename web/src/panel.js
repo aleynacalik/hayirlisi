@@ -179,15 +179,16 @@ export function buildToolPanel(regions, onChange, onReset, onToolFocus) {
     slider.value = 0
     slider.title = `${tool.label} (${tool.min} … ${tool.max} ${unitLabel})`
 
+    const unitSuffix = tool.unit === 'deg' ? '°' : ' mm'
     const valDisplay = document.createElement('div')
     valDisplay.className = 'val'
-    valDisplay.textContent = `0.0 ${tool.unit}`
+    valDisplay.textContent = `0.0${unitSuffix}`
 
     slider.addEventListener('focus', () => onToolFocus?.(name, tool.view))
     slider.addEventListener('pointerdown', () => onToolFocus?.(name, tool.view))
     slider.addEventListener('input', () => {
       const val = parseFloat(slider.value)
-      valDisplay.textContent = `${val.toFixed(1)} ${tool.unit}`
+      valDisplay.textContent = `${val.toFixed(1)}${unitSuffix}`
       onChange(name, val)
     })
 
