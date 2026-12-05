@@ -288,7 +288,13 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
       fd.append('image', probe, 'probe.jpg')
       fd.append('slot', target.id)
       const res = await fetch('/api/check', { method: 'POST', body: fd })
-      if (!res.ok || !active) return
+      if (!active) return
+      if (!res.ok) {
+        yawPill.textContent = res.status >= 500
+          ? 'Sunucu bağlı değil — manuel yakala'
+          : `Kontrol hatası (${res.status})`
+        return
+      }
 
       const data = await res.json()
       if (!active) return

@@ -260,6 +260,7 @@ export function buildUploadScreen(onReady) {
   const fileMap = {}       // slotId -> File
   const stateMap = {}      // slotId -> 'pending' | 'ok' | 'invalid' | 'offline'
   const reasonMap = {}     // slotId -> 'wrong' | 'noface' | 'error' | null
+  const yawMap = {}        // slotId -> ölçülen yaw (derece)
   const checkSeq = {}      // slotId -> son istek numarası
   const cards = {}         // slotId -> { card, preview, warnings }
 
@@ -343,6 +344,7 @@ export function buildUploadScreen(onReady) {
       if (checkData && checkData.ok) {
         stateMap[slotId] = 'ok'
         reasonMap[slotId] = null
+        if (typeof checkData.yaw === 'number') yawMap[slotId] = checkData.yaw
         const deg = typeof checkData.yaw === 'number' ? ` (${Math.abs(checkData.yaw).toFixed(0)}°)` : ''
         addWarn(entry.warnings, `Kameradan yakalandı${deg}`, true)
         updateBtn()
@@ -421,6 +423,7 @@ export function buildUploadScreen(onReady) {
     fileMap[slot.id] = file
     stateMap[slot.id] = 'pending'
     reasonMap[slot.id] = null
+    delete yawMap[slot.id]
     const seq = (checkSeq[slot.id] ?? 0) + 1
     checkSeq[slot.id] = seq
     entry.card.classList.add('filled')
@@ -435,6 +438,7 @@ export function buildUploadScreen(onReady) {
     delete fileMap[slotId]
     delete stateMap[slotId]
     delete reasonMap[slotId]
+    delete yawMap[slotId]
     checkSeq[slotId] = (checkSeq[slotId] ?? 0) + 1
     if (entry) {
       entry.card.classList.remove('filled')
@@ -458,18 +462,27 @@ export function buildUploadScreen(onReady) {
       return
     }
     // Yalnız zorunlu 3 yuva butonu kilitleyebilir; isteğe bağlı ek açılar asla kilitlemez.
-    const wrong = REQUIRED_SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] === 'wrong')
-    const bad = REQUIRED_SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] !== 'wrong')
-    if (wrong.length || bad.length) {
+    const noface = REQUIRED_SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] !== 'wrong')
+    if (noface.length) {
       btn.classList.remove('ready')
-      const parts = []
-      if (wrong.length) {
-        parts.push('Ters/yanlış yön: ' + wrong.map(s => s.label).join(', '))
-      }
-      if (bad.length) {
-        parts.push('Yüz algılanmadı: ' + bad.map(s => s.label).join(', '))
-      }
-      poseWarning.textContent = parts.join(' · ') + ' — lütfen uygun fotoğraf seçin.'
+      poseWarning.textContent =
+        'Yüz algılanmadı: ' + noface.map(s => s.label).join(', ') + ' — lütfen uygun fotoğraf seçin.'
+      return
+    }
+    // Sağ/sol karıştırılmış olsa bile (sunucu assign_slots ile otomatik düzeltir),
+    // 3 zorunlu fotoğraf seti 1 ön + 1 sağ + 1 sol içeriyorsa kabul et.
+    const reqYaws = REQUIRED_SLOTS.map(s => yawMap[s.id]).filter(y => typeof y === 'number')
+    const hasSetSwapped = reqYaws.length === 3 &&
+      reqYaws.some(y => Math.abs(y) <= 35) &&
+      reqYaws.some(y => y >= 8) &&
+      reqYaws.some(y => y <= -8)
+    const wrong = hasSetSwapped
+      ? []
+      : REQUIRED_SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] === 'wrong')
+    if (wrong.length) {
+      btn.classList.remove('ready')
+      poseWarning.textContent =
+        'Ters/yanlış yön: ' + wrong.map(s => s.label).join(', ') + ' — lütfen uygun fotoğraf seçin.'
       return
     }
     btn.classList.add('ready')
@@ -478,6 +491,8 @@ export function buildUploadScreen(onReady) {
       poseWarning.textContent =
         'Atlanacak ek fotoğraf: ' + skippedOpt.map(s => s.label).join(', ') +
         ' — diğer fotoğraflarla devam edebilirsiniz.'
+    } else if (hasSetSwapped && REQUIRED_SLOTS.some(s => stateMap[s.id] === 'invalid')) {
+      poseWarning.textContent = 'Sağ/sol yuvaları sunucu otomatik eşleyecek — devam edebilirsiniz.'
     } else if (filledSlots.some(s => stateMap[s.id] === 'offline')) {
       poseWarning.textContent = 'Sunucu kontrolü yapılamadı, devam edebilirsiniz.'
     } else {
@@ -495,6 +510,14 @@ export function buildUploadScreen(onReady) {
       if (checkSeq[slotId] !== seq) return
 
       if (!res.ok) {
+        if (res.status >= 500) {
+          stateMap[slotId] = 'offline'
+          reasonMap[slotId] = null
+          warningsEl.innerHTML = ''
+          addWarn(warningsEl, 'Sunucu bağlantısı yok', false)
+          updateBtn()
+          return
+        }
         const msg = await _parseError(res)
         stateMap[slotId] = 'invalid'
         reasonMap[slotId] = 'error'
@@ -506,6 +529,12 @@ export function buildUploadScreen(onReady) {
 
       const data = await res.json()
       if (checkSeq[slotId] !== seq) return
+
+      if (typeof data.yaw === 'number' && Number.isFinite(data.yaw)) {
+        yawMap[slotId] = data.yaw
+      } else {
+        delete yawMap[slotId]
+      }
 
       const accepted = isAngleAcceptable(slotId, data)
       stateMap[slotId] = accepted ? 'ok' : 'invalid'
