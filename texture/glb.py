@@ -185,10 +185,11 @@ _NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 def read_glb(path) -> dict:
     """GLB'yi pygltflib'den bagimsiz okur (dogrulama ve olcum betikleri icin).
 
+    Girdi bir dosya yolu veya GLB baytlari olabilir.
     Donen sozluk: verts, normals, uv, flame_idx, faces, texture (RGB uint8), gltf (json).
     Sikica paketlenmis (byteStride yok) tamponlari varsayar; write_glb oyle yazar.
     """
-    raw = Path(path).read_bytes()
+    raw = path if isinstance(path, bytes) else Path(path).read_bytes()
     magic, version, total = struct.unpack_from("<4sII", raw, 0)
     if magic != b"glTF" or version != 2 or total != len(raw):
         raise ValueError("gecerli bir GLB 2.0 degil")

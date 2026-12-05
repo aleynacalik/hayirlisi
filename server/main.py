@@ -1,27 +1,30 @@
-"""FastAPI iskeleti (K2). Uc noktalar SAHTE yanit doner, PLAN.md bolum 3 bicimiyle.
+r"""FastAPI sunucusu (K2), PLAN.md bölüm 3 biçimiyle.
 
 Calistir (repo kokunden):
-    .venv\\Scripts\\python -m uvicorn server.main:app --host 0.0.0.0 --port 8000
+    .venv\Scripts\python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
 
-  --host 0.0.0.0: ayni agdaki MacBook (K3) baglanabilsin. Windows guvenlik duvari sorarsa "ozel ag"a izin ver.
+FLAME modeli, yüz eşlemesi ve Face Landmarker varsa kişiye özel GLB üretilir.
+HACK_PREVIEW_GLB ile bir FLAME şablonu önizlenebilir. Model dosyaları eksikse
+test küresi önizlemesi kullanılır.
 
-Gizlilik (CLAUDE.md): uretilen modeller repo disinda durur. Klasor HACK_DATA_DIR ortam
-degiskeniyle verilir, yoksa ~/hack_data. Yuklenen fotograflar diske yazilmaz, sahte
-yanit onlari acmaz.
+Önizleme yüklenen fotoğrafları işlemez. Çıktı klasörü HACK_DATA_DIR ile verilir,
+varsayılanı ~/hack_data'dır.
 """
+import json
 import os
-import shutil
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from texture.glb import write_glb
+from server.reconstruction import BadPhoto, REGIONS_PATH, REQUIRED_ASSETS, Reconstructor
+from texture.glb import read_glb, write_glb
 from texture.make_test_glb import make_checker, make_uv_sphere
 
 DATA_DIR = Path(os.environ.get("HACK_DATA_DIR", Path.home() / "hack_data"))
@@ -33,6 +36,7 @@ SLOTS = ("front", "right45", "left45", "right90", "left90")
 # Ornek yanittaki isaret: sol capraz negatif (PLAN 3). Sag pozitif.
 SLOT_YAW = {"front": 0.0, "right45": 45.0, "left45": -45.0, "right90": 90.0, "left90": -90.0}
 MOCK_WARNING = "Sahte yanıt: gerçek analiz henüz bağlı değil"
+TEMPLATE_WARNING = "Önizleme: FLAME kafa şablonu gösteriliyor."
 
 MOCK_RADIUS = 0.09  # metre
 
@@ -53,11 +57,38 @@ MOCK_ANCHORS = {
 }
 
 
+@dataclass(frozen=True)
+class PreviewModel:
+    glb: bytes
+    anchors: dict[str, list[float]]
+    warning: str
+
+
+def load_template_preview(path: Path) -> PreviewModel:
+    glb = path.read_bytes()
+    model = read_glb(glb)
+    anchors = {}
+    regions = json.loads(REGIONS_PATH.read_text(encoding="utf-8"))
+    for name, index in regions["anchors"].items():
+        matches = np.flatnonzero(model["flame_idx"] == index)
+        if not matches.size:
+            raise ValueError(f"FLAME şablonunda {name} için gereken {index} numaralı köşe bulunamadı")
+        anchors[name] = model["verts"][matches[0]].tolist()
+    return PreviewModel(glb, anchors, TEMPLATE_WARNING)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Gercek surumde MediaPipe, FLAME ve texel_map de burada bir kez yuklenecek (PLAN 1.5).
-    verts, faces, uv, flame_idx = make_uv_sphere(radius=MOCK_RADIUS)
-    write_glb(MOCK_GLB, verts, faces, uv, make_checker(), flame_idx)
+    template_path = os.environ.get("HACK_PREVIEW_GLB")
+    app.state.reconstructor = None
+    if template_path:
+        app.state.preview = load_template_preview(Path(template_path))
+    elif all(path.is_file() for path in REQUIRED_ASSETS):
+        app.state.reconstructor = Reconstructor()
+    else:
+        verts, faces, uv, flame_idx = make_uv_sphere(radius=MOCK_RADIUS)
+        write_glb(MOCK_GLB, verts, faces, uv, make_checker(), flame_idx)
+        app.state.preview = PreviewModel(MOCK_GLB.read_bytes(), MOCK_ANCHORS, MOCK_WARNING)
     yield
 
 
@@ -72,17 +103,24 @@ app.mount("/models", StaticFiles(directory=MODELS_DIR), name="models")
 
 
 @app.post("/api/check")
-async def check(image: UploadFile = File(...), slot: str = Form(...)):
+def check(request: Request, image: UploadFile = File(...), slot: str = Form(...)):
     """Her fotoğraf yüklenir yüklenmez çağrılır (F2). multipart: image, slot."""
     if slot not in SLOTS:
         raise HTTPException(status_code=422, detail=f"slot şunlardan biri olmalı: {', '.join(SLOTS)}")
     if not image.size:
         return {"ok": False, "slot_detected": slot, "yaw": 0.0, "warnings": ["Dosya boş görünüyor"]}
+    pipeline = request.app.state.reconstructor
+    if pipeline is not None:
+        try:
+            return pipeline.check(image.file, slot)
+        except BadPhoto as error:
+            return {"ok": False, "slot_detected": None, "yaw": None, "warnings": [str(error)]}
     return {"ok": True, "slot_detected": slot, "yaw": SLOT_YAW[slot], "warnings": [MOCK_WARNING]}
 
 
 @app.post("/api/reconstruct")
 def reconstruct(
+    request: Request,
     front: UploadFile = File(...),
     right45: UploadFile = File(...),
     left45: UploadFile = File(...),
@@ -90,17 +128,33 @@ def reconstruct(
     left90: UploadFile | None = File(None),
     video: UploadFile | None = File(None),
 ):
-    """Üç zorunlu fotoğraftan model üretir. Şimdilik hazır kürenin kopyasını döner."""
+    """Yüklenen fotoğraflardan dokulu bir GLB üretir veya önizleme döndürür."""
     t0 = time.perf_counter()
     model_id = uuid.uuid4().hex[:12]
     dest = MODELS_DIR / model_id / "model.glb"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(MOCK_GLB, dest)
-    glb_s = time.perf_counter() - t0
-    return {
-        "model_url": f"/models/{model_id}/model.glb",
-        "anchors": MOCK_ANCHORS,
-        "seconds": {"check": 0.0, "fit": 0.0, "nose": 0.0, "texture": 0.0,
-                    "glb": round(glb_s, 3), "total": round(time.perf_counter() - t0, 3)},
-        "warnings": [MOCK_WARNING],
-    }
+    pipeline = request.app.state.reconstructor
+    if pipeline is None:
+        preview = request.app.state.preview
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(preview.glb)
+        result = {
+            "anchors": preview.anchors, "warnings": [preview.warning],
+            "seconds": {"check": 0.0, "fit": 0.0, "nose": 0.0, "texture": 0.0,
+                        "glb": time.perf_counter() - t0},
+        }
+    else:
+        uploads = {"front": front, "right45": right45, "left45": left45,
+                   "right90": right90, "left90": left90}
+        try:
+            result = pipeline.reconstruct(
+                {view: upload.file for view, upload in uploads.items() if upload is not None}, dest,
+            )
+        except BadPhoto as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        if video is not None:
+            result["warnings"].append("Model üretiminde fotoğraflar kullanıldı. Video desteği bekliyor.")
+
+    result["model_url"] = f"/models/{model_id}/model.glb"
+    result["seconds"]["total"] = time.perf_counter() - t0
+    result["seconds"] = {stage: round(seconds, 3) for stage, seconds in result["seconds"].items()}
+    return result
