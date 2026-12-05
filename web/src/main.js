@@ -1,6 +1,9 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { applyDeformations } from './deform.js'
+import { buildToolPanel } from './panel.js'
+import regions from '../../contract/nose_regions.json'
 
 // --- Renderer ---
 const canvas = document.getElementById('app')
@@ -15,7 +18,7 @@ scene.background = new THREE.Color(0x1a1a2e)
 
 // --- Kamera ---
 const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.001, 10)
-camera.position.set(0, 0, 0.35)   // FLAME metre birimi; yüz ~0.2 m yüksek
+camera.position.set(0, 0, 0.35)
 
 // --- Işıklar ---
 const ambient = new THREE.AmbientLight(0xffffff, 0.6)
@@ -33,26 +36,71 @@ controls.enableDamping = true
 controls.dampingFactor = 0.08
 controls.minDistance = 0.05
 controls.maxDistance = 1.5
-controls.target.set(0, 0.02, 0)   // burun hizasına odaklan
+controls.target.set(0, 0.02, 0)
 controls.update()
 
-// --- GLB veya küre ---
-const GLB_PATH = '/sample/template.glb'
+// --- Deformasyon durumu ---
+// activeMesh: { geometry, basePositions }
+let activeMesh = null
+let toolValues = Object.fromEntries(Object.keys(regions.tools).map(k => [k, 0]))
+
+// anchors: metre cinsinden (nose_regions.json'daki indekslerden K1 doldurunca güncellenir)
+const anchors = Object.fromEntries(
+  Object.entries(regions.anchors).map(([k]) => [k, [0, 0, 0]])
+)
+
+function applyToMesh() {
+  if (!activeMesh) return
+  const { geometry, basePositions } = activeMesh
+  const newPos = applyDeformations(basePositions, regions.tools, toolValues, anchors)
+  geometry.attributes.position.array.set(newPos)
+  geometry.attributes.position.needsUpdate = true
+  geometry.computeVertexNormals()
+}
+
+// --- Mesh yükleme ---
+function registerMesh(geometry) {
+  // non-indexed geometry'yi indexed'e çevirmeye gerek yok; pozisyonları sakla
+  const posAttr = geometry.attributes.position
+  const basePositions = new Float32Array(posAttr.array)
+  activeMesh = { geometry, basePositions }
+}
 
 function addFallbackSphere() {
   const geo = new THREE.SphereGeometry(0.08, 48, 48)
-  const mat = new THREE.MeshStandardMaterial({ color: 0xe8c8a0, roughness: 0.6, metalness: 0.0 })
-  scene.add(new THREE.Mesh(geo, mat))
+  const mat = new THREE.MeshStandardMaterial({ color: 0xe8c8a0, roughness: 0.6 })
+  const mesh = new THREE.Mesh(geo, mat)
+  scene.add(mesh)
+  registerMesh(geo)
 }
 
 const loader = new GLTFLoader()
 loader.load(
-  GLB_PATH,
-  (gltf) => { scene.add(gltf.scene) },
+  '/sample/template.glb',
+  (gltf) => {
+    scene.add(gltf.scene)
+    // GLB içindeki ilk Mesh'i al
+    gltf.scene.traverse(obj => {
+      if (obj.isMesh && !activeMesh) registerMesh(obj.geometry)
+    })
+  },
   undefined,
   () => {
     console.info('template.glb bulunamadı, geçici küre kullanılıyor.')
     addFallbackSphere()
+  }
+)
+
+// --- Araç paneli ---
+buildToolPanel(
+  regions,
+  (name, val) => {
+    toolValues[name] = val
+    applyToMesh()
+  },
+  () => {
+    toolValues = Object.fromEntries(Object.keys(regions.tools).map(k => [k, 0]))
+    applyToMesh()
   }
 )
 
