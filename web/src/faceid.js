@@ -1,13 +1,23 @@
-// Face ID tarzı dairesel rehberli kamera taraması.
-// Ön kamerayı açar, kullanıcı başını yavaşça sağa-sola çevirdikçe /api/check ile
-// baş açısını (yaw) okuyup Ön, Sağ Çapraz ve Sol Çapraz karelerini otomatik yakalar.
+// iPhone Face ID tarzı sürekli çoklu-kare kamera taraması.
+// Kullanıcı başını yavaşça sağa-sola-yukarı-aşağı çevirdikçe saniyede ~4 kare analiz eder,
+// mesafe (yaklaşın/uzaklaşın) ve ışık uyarısı verir; her açı bölgesi için en net ve en
+// doğru açılı kareyi otomatik seçip günceller.
 
 const FACEID_STYLE = `
 #faceid-panel {
-  display: none; flex-direction: column; align-items: center; gap: 18px;
-  max-width: 440px; width: 100%;
+  display: none; flex-direction: column; align-items: center; gap: 14px;
+  max-width: 480px; width: 100%;
 }
 #faceid-panel.active { display: flex; }
+.fid-coach {
+  padding: 5px 14px; border-radius: 980px; font-size: .74rem; font-weight: 500;
+  letter-spacing: .02em; transition: all .2s;
+  background: rgba(255,255,255,.08); color: rgba(255,255,255,.78);
+  border: 1px solid rgba(255,255,255,.14); min-height: 28px;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.fid-coach.ok   { background: rgba(52,199,89,.14); color: #7ee29a; border-color: rgba(52,199,89,.4); }
+.fid-coach.warn { background: rgba(255,159,10,.16); color: #ffd080; border-color: rgba(255,159,10,.45); }
 .fid-stage {
   position: relative; width: 296px; height: 296px;
   display: flex; align-items: center; justify-content: center;
@@ -18,40 +28,50 @@ const FACEID_STYLE = `
 }
 .fid-tick {
   stroke: rgba(255,255,255,.16); stroke-width: 3; stroke-linecap: round;
-  transition: stroke .22s, stroke-width .22s;
+  transition: stroke .18s, stroke-width .18s;
 }
-.fid-tick.active { stroke: rgba(255,255,255,.72); stroke-width: 3.5; }
-.fid-tick.done   { stroke: #34c759; stroke-width: 3.5; }
+.fid-tick.guide  { stroke: rgba(255,255,255,.45); stroke-width: 3.4; }
+.fid-tick.active { stroke: #ffd080; stroke-width: 3.8; }
+.fid-tick.done   { stroke: #34c759; stroke-width: 3.6; }
 .fid-video-wrap {
-  width: 238px; height: 238px; border-radius: 50%; overflow: hidden;
-  background: #111; border: 1.5px solid rgba(255,255,255,.12);
-  position: relative;
+  width: 234px; height: 234px; border-radius: 50%; overflow: hidden;
+  background: #111; border: 2px solid rgba(255,255,255,.15);
+  position: relative; transition: border-color .22s;
 }
+.fid-video-wrap.center-done { border-color: rgba(52,199,89,.75); }
+.fid-video-wrap.dist-warn   { border-color: rgba(255,159,10,.8); }
 .fid-video {
   width: 100%; height: 100%; object-fit: cover;
   transform: scaleX(-1);
 }
+.fid-dir-hint {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  background: rgba(0,0,0,.62); color: rgba(255,255,255,.9);
+  padding: 2px 10px; border-radius: 12px; font-size: .7rem;
+  pointer-events: none; border: 1px solid rgba(255,255,255,.12);
+  white-space: nowrap;
+}
 .fid-yaw-pill {
   position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
-  background: rgba(0,0,0,.68); color: rgba(255,255,255,.8);
-  padding: 2px 10px; border-radius: 12px; font-size: .68rem;
+  background: rgba(0,0,0,.68); color: rgba(255,255,255,.82);
+  padding: 2px 10px; border-radius: 12px; font-size: .66rem;
   font-variant-numeric: tabular-nums; pointer-events: none;
   border: 1px solid rgba(255,255,255,.12); white-space: nowrap;
 }
 .fid-prompt {
-  color: rgba(255,255,255,.9); font-size: .92rem; font-weight: 400;
+  color: rgba(255,255,255,.92); font-size: .92rem; font-weight: 400;
   text-align: center; min-height: 1.4em; letter-spacing: .01em;
 }
 .fid-sub {
-  color: rgba(255,255,255,.45); font-size: .74rem; text-align: center;
-  min-height: 1.2em; margin-top: -10px;
+  color: rgba(255,255,255,.48); font-size: .73rem; text-align: center;
+  min-height: 1.2em; margin-top: -8px;
 }
 .fid-chips {
-  display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;
+  display: flex; gap: 7px; justify-content: center; flex-wrap: wrap;
 }
 .fid-chip {
-  display: flex; align-items: center; gap: 6px;
-  padding: 5px 12px; border-radius: 980px; font-size: .72rem;
+  display: flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 980px; font-size: .7rem;
   background: #141414; border: 1px solid rgba(255,255,255,.12);
   color: rgba(255,255,255,.5); transition: all .2s;
 }
@@ -60,17 +80,17 @@ const FACEID_STYLE = `
   background: rgba(52,199,89,.1);
 }
 .fid-chip img {
-  width: 22px; height: 22px; border-radius: 50%; object-fit: cover;
+  width: 20px; height: 20px; border-radius: 50%; object-fit: cover;
   display: none;
 }
 .fid-chip.done img { display: block; }
 .fid-actions {
-  display: flex; gap: 10px; flex-wrap: wrap; justify-content: center;
+  display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center;
 }
 .fid-btn {
-  padding: 8px 18px; border-radius: 980px; font-size: .74rem;
+  padding: 7px 16px; border-radius: 980px; font-size: .73rem;
   background: transparent; border: 1px solid rgba(255,255,255,.2);
-  color: rgba(255,255,255,.78); cursor: pointer; transition: all .2s;
+  color: rgba(255,255,255,.8); cursor: pointer; transition: all .2s;
   letter-spacing: .03em;
 }
 .fid-btn:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.45); color: #fff; }
@@ -78,27 +98,72 @@ const FACEID_STYLE = `
 .fid-cam-select {
   display: none; padding: 6px 12px; border-radius: 980px; font-size: .72rem;
   background: #141414; border: 1px solid rgba(255,255,255,.2);
-  color: rgba(255,255,255,.82); cursor: pointer; max-width: 240px;
+  color: rgba(255,255,255,.82); cursor: pointer; max-width: 220px;
 }
 .fid-cam-select.visible { display: inline-block; }
 `
 
 const TOTAL_TICKS = 48
 
-// Her hedef için halka tik aralığı (0 = üst, saat yönünde artar) ve otomatik yakalama yaw aralığı.
-// Aynalı kamera görüntüsünde burun ekranın SOLUNA dönünce sağ yanak (yaw > 0, right45),
-// ekranın SAĞINA dönünce sol yanak (yaw < 0, left45) görünür; tikler bakış yönüyle eşleşir.
-const TARGETS = [
-  { id: 'front',   label: 'Ön (0°)',    minYaw: -15, maxYaw: 15,  ticks: [...range(42, 48), ...range(0, 6)] },
-  { id: 'right45', label: 'Sağ Çapraz', minYaw: 20,  maxYaw: 70,  ticks: range(25, 41) },
-  { id: 'left45',  label: 'Sol Çapraz', minYaw: -70, maxYaw: -20, ticks: range(7, 23) },
-]
-
 function range(start, end) {
   const out = []
   for (let i = start; i < end; i++) out.push(i)
   return out
 }
+
+// 5 ana rehberli yön + 2 bonus derin yan açı:
+// - yaw + = sağ yanak kameraya dönük (aynalı ekranda burun sola döner -> sol yay)
+// - yaw - = sol yanak kameraya dönük (aynalı ekranda burun sağa döner -> sağ yay)
+// - pitch - = çene yukarı (yukarı bakış -> burun altı görünür -> 'down' kamerası, üst yay)
+// - pitch + = çene aşağı (aşağı bakış -> alın/sırt görünür -> 'up' kamerası, alt yay)
+const MAIN_TARGETS = [
+  {
+    id: 'front', label: 'Ön', dir: '● Düz bakın',
+    idealYaw: 0, idealPitch: 0,
+    match: (yaw, pitch) => Math.abs(yaw) <= 13 && Math.abs(pitch) <= 11,
+    ticks: [], // merkez daire kenarı
+  },
+  {
+    id: 'right45', label: 'Sağ Çapraz', dir: '← Başınızı sola çevirin',
+    idealYaw: 40, idealPitch: 0,
+    match: (yaw, pitch) => yaw >= 18 && yaw <= 56 && Math.abs(pitch) <= 18,
+    ticks: range(31, 42),
+  },
+  {
+    id: 'left45', label: 'Sol Çapraz', dir: '→ Başınızı sağa çevirin',
+    idealYaw: -40, idealPitch: 0,
+    match: (yaw, pitch) => yaw <= -18 && yaw >= -56 && Math.abs(pitch) <= 18,
+    ticks: range(6, 17),
+  },
+  {
+    id: 'down', label: 'Yukarı Bakış', dir: '↑ Çenenizi hafif yukarı kaldırın',
+    idealYaw: 0, idealPitch: -18,
+    match: (yaw, pitch) => pitch <= -10 && pitch >= -42 && Math.abs(yaw) <= 28,
+    ticks: [...range(43, 48), ...range(0, 5)],
+  },
+  {
+    id: 'up', label: 'Aşağı Bakış', dir: '↓ Çenenizi hafif aşağı eğin',
+    idealYaw: 0, idealPitch: 18,
+    match: (yaw, pitch) => pitch >= 10 && pitch <= 42 && Math.abs(yaw) <= 28,
+    ticks: range(19, 29),
+  },
+]
+
+// Kullanıcı başını biraz daha fazla çevirirse kulak/yan kafa için ek yan kareler de otomatik toplanır
+const BONUS_TARGETS = [
+  {
+    id: 'right90', label: 'Sağ Yan',
+    idealYaw: 64, idealPitch: 0,
+    match: (yaw, pitch) => yaw > 54 && yaw <= 85 && Math.abs(pitch) <= 22,
+  },
+  {
+    id: 'left90', label: 'Sol Yan',
+    idealYaw: -64, idealPitch: 0,
+    match: (yaw, pitch) => yaw < -54 && yaw >= -85 && Math.abs(pitch) <= 22,
+  },
+]
+
+const ALL_TARGETS = [...MAIN_TARGETS, ...BONUS_TARGETS]
 
 export function buildFaceIdCapture({ onCapture, onResetAll }) {
   const style = document.createElement('style')
@@ -107,6 +172,11 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
 
   const panel = document.createElement('div')
   panel.id = 'faceid-panel'
+
+  // Canlı mesafe / kalite yönlendirme hapı
+  const coachEl = document.createElement('div')
+  coachEl.className = 'fid-coach'
+  coachEl.textContent = 'Kamera hazırlanıyor…'
 
   // Dairesel sahne + Face ID SVG halkası
   const stage = document.createElement('div')
@@ -139,26 +209,29 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
   video.autoplay = true
   video.playsInline = true
   video.muted = true
+  const dirHint = document.createElement('div')
+  dirHint.className = 'fid-dir-hint'
+  dirHint.textContent = '● Düz bakın'
   const yawPill = document.createElement('div')
   yawPill.className = 'fid-yaw-pill'
-  yawPill.textContent = 'Kamera hazırlanıyor…'
-  videoWrap.append(video, yawPill)
+  yawPill.textContent = '0 kare tarandı'
+  videoWrap.append(video, dirHint, yawPill)
 
   stage.append(svg, videoWrap)
 
   const promptEl = document.createElement('div')
   promptEl.className = 'fid-prompt'
-  promptEl.textContent = 'Yüzünüzü dairenin ortasına yerleştirin'
+  promptEl.textContent = 'Başınızı yavaşça daire çizerek çevirin'
 
   const subEl = document.createElement('div')
   subEl.className = 'fid-sub'
-  subEl.textContent = 'Başınızı yavaşça sağa ve sola çevirdikçe halkalar yeşile döner'
+  subEl.textContent = 'Her açıdan en net kareler otomatik seçilir (Ön, Sağ, Sol tamamlanınca oluşturabilirsiniz)'
 
-  // Durum çipleri
+  // 5 ana açı çipi + bonus yan etiketleri
   const chipsRow = document.createElement('div')
   chipsRow.className = 'fid-chips'
   const chipEls = {}
-  for (const t of TARGETS) {
+  for (const t of MAIN_TARGETS) {
     const chip = document.createElement('div')
     chip.className = 'fid-chip'
     const thumb = document.createElement('img')
@@ -170,7 +243,7 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
     chipEls[t.id] = { chip, thumb }
   }
 
-  // Yardımcı butonlar (kamera seçici + manuel çek + sıfırla)
+  // Yardımcı kontroller
   const actions = document.createElement('div')
   actions.className = 'fid-actions'
   const camSelect = document.createElement('select')
@@ -186,57 +259,122 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
   resetBtn.textContent = 'Taramayı Sıfırla'
   actions.append(camSelect, manualBtn, resetBtn)
 
-  panel.append(stage, promptEl, subEl, chipsRow, actions)
+  panel.append(coachEl, stage, promptEl, subEl, chipsRow, actions)
 
   // --- Durum ---
   let stream = null
   let timer = null
   let checking = false
   let active = false
-  const captured = {}     // slotId -> true
-  const blurRetries = {}  // slotId -> count
+  let scannedFrames = 0
+  const captured = {}      // slotId -> true
+  const bestScore = {}     // slotId -> number
+  const upgrades = {}      // slotId -> count
 
   const probeCanvas = document.createElement('canvas')
   const fullCanvas  = document.createElement('canvas')
 
-  function updateRing(currentYaw = null) {
+  const VIRTUAL_CAM_RE = /\b(obs|virtual|snap|manycam|camo|ndi|epoccam|mmhmm|loom)\b/i
+  const BUILTIN_CAM_RE = /(facetime|built-?in|macbook|integrated|hd camera|webcam)/i
+  let selectedDeviceId = null
+
+  function nextMissingMain() {
+    return MAIN_TARGETS.find(t => !captured[t.id]) ?? null
+  }
+
+  function updateRing(currentYaw = null, currentPitch = null) {
+    const next = nextMissingMain()
     for (let i = 0; i < TOTAL_TICKS; i++) {
       tickEls[i].setAttribute('class', 'fid-tick')
     }
-    for (const t of TARGETS) {
+    for (const t of MAIN_TARGETS) {
+      if (!t.ticks.length) continue
       const isDone = Boolean(captured[t.id])
-      const isHit = !isDone && typeof currentYaw === 'number' &&
-        currentYaw >= t.minYaw && currentYaw <= t.maxYaw
-      const cls = isDone ? 'fid-tick done' : (isHit ? 'fid-tick active' : 'fid-tick')
+      const isHit = typeof currentYaw === 'number' && typeof currentPitch === 'number' &&
+        t.match(currentYaw, currentPitch)
+      const isNext = next && next.id === t.id
+      const cls = isDone ? 'fid-tick done' : (isHit ? 'fid-tick active' : (isNext ? 'fid-tick guide' : 'fid-tick'))
       for (const idx of t.ticks) {
         tickEls[idx].setAttribute('class', cls)
       }
     }
-  }
-
-  function nextMissing() {
-    return TARGETS.find(t => !captured[t.id]) ?? null
+    videoWrap.classList.toggle('center-done', Boolean(captured.front))
   }
 
   function updatePrompt() {
-    const missing = TARGETS.filter(t => !captured[t.id])
-    if (missing.length === 0) {
-      promptEl.textContent = '✓ Tüm açılar yakalandı'
+    const doneMain = MAIN_TARGETS.filter(t => captured[t.id]).length
+    const coreReady = Boolean(captured.front && captured.right45 && captured.left45)
+    const next = nextMissingMain()
+
+    if (!next) {
+      dirHint.textContent = '✓ 5/5 açı tamamlandı'
+      promptEl.textContent = '✓ Tüm açılar tarandı — en net kareler seçildi'
       subEl.textContent = 'Aşağıdaki "3D Model Oluştur" butonuna basabilirsiniz'
       manualBtn.disabled = true
       return
     }
     manualBtn.disabled = !stream
+    dirHint.textContent = next.dir
     if (!captured.front) {
       promptEl.textContent = 'Kameraya düz bakın (Ön)'
-      subEl.textContent = 'Nötr ifade, başınız dik olsun'
-    } else if (!captured.right45 && !captured.left45) {
-      promptEl.textContent = 'Başınızı yavaşça bir yana çevirin (~45°)'
-      subEl.textContent = 'Hangi yana dönerseniz o dilim otomatik yeşile döner'
+      subEl.textContent = 'Nötr ifade, yüzünüz dairenin ortasında olsun'
+    } else if (!coreReady) {
+      promptEl.textContent = 'Başınızı yavaşça sağa ve sola çevirin'
+      subEl.textContent = `${doneMain}/5 açı tamamlandı · çevirdikçe en net kareler otomatik seçilir`
     } else {
-      promptEl.textContent = 'Harika! Şimdi diğer yana yavaşça çevirin (~45°)'
-      subEl.textContent = 'Kalan açı: ' + missing[0].label
+      promptEl.textContent = next.id === 'down'
+        ? 'Şimdi çenenizi hafif yukarı kaldırın (isteğe bağlı)'
+        : 'Şimdi çenenizi hafif aşağı eğin (isteğe bağlı)'
+      subEl.textContent = `${doneMain}/5 açı hazır · dilerseniz şimdi "3D Model Oluştur"a basabilirsiniz`
     }
+  }
+
+  function evaluateDistance(data) {
+    const warnings = Array.isArray(data.warnings) ? data.warnings : []
+    const ratio = typeof data.face_ratio === 'number' ? data.face_ratio : null
+    const clipped = warnings.some(w => w.includes('kadrajdan taşıyor'))
+
+    if (clipped || (ratio !== null && ratio > 0.66)) {
+      videoWrap.classList.add('dist-warn')
+      coachEl.className = 'fid-coach warn'
+      coachEl.textContent = 'Kameradan biraz uzaklaşın (50–70 cm ideal)'
+      return { ok: ratio === null || ratio <= 0.74, ideal: false }
+    }
+    if ((ratio !== null && ratio < 0.28) || warnings.some(w => w.includes('çok küçük'))) {
+      videoWrap.classList.add('dist-warn')
+      coachEl.className = 'fid-coach warn'
+      coachEl.textContent = 'Kameraya biraz yaklaşın'
+      return { ok: false, ideal: false }
+    }
+    videoWrap.classList.remove('dist-warn')
+    if (warnings.some(w => w.includes('çok karanlık'))) {
+      coachEl.className = 'fid-coach warn'
+      coachEl.textContent = 'Ortam karanlık — ışığa dönün'
+      return { ok: true, ideal: false }
+    }
+    if (warnings.some(w => w.includes('Nötr ifade'))) {
+      coachEl.className = 'fid-coach warn'
+      coachEl.textContent = 'Nötr ifade tutun (ağzınız kapalı)'
+      return { ok: true, ideal: false }
+    }
+    coachEl.className = 'fid-coach ok'
+    coachEl.textContent = 'Mesafe ideal ✓ · yavaşça çevirin'
+    return { ok: true, ideal: true }
+  }
+
+  function scoreFrame(target, data, distIdeal) {
+    const yaw = typeof data.yaw === 'number' ? data.yaw : 0
+    const pitch = typeof data.pitch === 'number' ? data.pitch : 0
+    const sharp = typeof data.sharpness === 'number' ? data.sharpness : 80
+    const warnings = Array.isArray(data.warnings) ? data.warnings : []
+
+    const sharpScore = Math.min(sharp, 320) / 320 * 50
+    const angleErr = Math.hypot(yaw - target.idealYaw, pitch - target.idealPitch)
+    const angleScore = Math.max(0, 35 - angleErr * 0.9)
+    const distScore = distIdeal ? 15 : 5
+    const blurryPen = warnings.some(w => w.includes('bulanık')) ? 25 : 0
+    const exprPen = warnings.some(w => w.includes('Nötr ifade')) ? 15 : 0
+    return sharpScore + angleScore + distScore - blurryPen - exprPen
   }
 
   function captureCanvasBlob(canvas, maxSide, quality) {
@@ -248,17 +386,19 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
       canvas.width  = Math.max(1, Math.round(vw * scale))
       canvas.height = Math.max(1, Math.round(vh * scale))
       const ctx = canvas.getContext('2d')
-      // Aynasız gerçek kamera görüntüsünü çiz (sunucu yaw işaretiyle %100 uyumlu)
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
       canvas.toBlob(blob => resolve(blob), 'image/jpeg', quality)
     })
   }
 
-  async function saveSlotFrame(slotId, checkData = null) {
+  async function saveSlotFrame(slotId, checkData = null, score = 50) {
     const blob = await captureCanvasBlob(fullCanvas, 1600, 0.92)
     if (!blob) return
     const file = new File([blob], `${slotId}.jpg`, { type: 'image/jpeg' })
     captured[slotId] = true
+    bestScore[slotId] = score
+    upgrades[slotId] = (upgrades[slotId] ?? 0) + 1
+
     const c = chipEls[slotId]
     if (c) {
       c.chip.classList.add('done')
@@ -267,31 +407,25 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
     updateRing()
     updatePrompt()
     onCapture(slotId, file, checkData)
-
-    if (TARGETS.every(t => captured[t.id])) {
-      stopPolling()
-      yawPill.textContent = 'Tarama tamamlandı'
-    }
   }
 
   async function pollFrame() {
     if (!active || checking || !stream || video.readyState < 2) return
-    const target = nextMissing()
-    if (!target) { stopPolling(); return }
 
     checking = true
     try {
-      const probe = await captureCanvasBlob(probeCanvas, 640, 0.8)
+      const probe = await captureCanvasBlob(probeCanvas, 512, 0.78)
       if (!probe || !active) return
 
       const fd = new FormData()
       fd.append('image', probe, 'probe.jpg')
-      fd.append('slot', target.id)
+      fd.append('slot', 'front')
       const res = await fetch('/api/check', { method: 'POST', body: fd })
       if (!active) return
       if (!res.ok) {
-        yawPill.textContent = res.status >= 500
-          ? 'Sunucu bağlı değil — manuel yakala'
+        coachEl.className = 'fid-coach warn'
+        coachEl.textContent = res.status >= 500
+          ? 'Sunucu bağlı değil — manuel yakalayabilirsiniz'
           : `Kontrol hatası (${res.status})`
         return
       }
@@ -300,33 +434,47 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
       if (!active) return
 
       if (!data.ok || typeof data.yaw !== 'number') {
-        yawPill.textContent = 'Yüz aranıyor…'
-        updateRing(null)
+        coachEl.className = 'fid-coach warn'
+        coachEl.textContent = 'Yüzünüzü dairenin içine getirin'
+        updateRing(null, null)
         return
       }
 
-      const yaw = data.yaw
       const isMock = Array.isArray(data.warnings) && data.warnings.some(w => w.includes('Sahte'))
-      yawPill.textContent = isMock ? 'Önizleme modu (manuel yakala)' : `Açı: ${yaw.toFixed(0)}°`
-      updateRing(yaw)
+      if (isMock) {
+        coachEl.className = 'fid-coach'
+        coachEl.textContent = 'Önizleme modu — manuel yakalayın'
+        return
+      }
 
-      if (isMock) return
+      scannedFrames += 1
+      const yaw = data.yaw
+      const pitch = typeof data.pitch === 'number' ? data.pitch : 0
+      const dist = evaluateDistance(data)
+      const doneMain = MAIN_TARGETS.filter(t => captured[t.id]).length
+      const bonusDone = BONUS_TARGETS.filter(t => captured[t.id]).length
+      const extraTxt = bonusDone ? ` (+${bonusDone} yan)` : ''
+      yawPill.textContent = `${scannedFrames} kare · ${doneMain}/5 açı${extraTxt}`
+      updateRing(yaw, pitch)
 
-      // Hangi eksik hedef aralığına girdiyse onu yakala (kullanıcı önce sağa ya da sola dönebilir)
-      const matched = TARGETS.find(
-        t => !captured[t.id] && yaw >= t.minYaw && yaw <= t.maxYaw
-      )
+      if (!dist.ok) return
+
+      // Sürekli çoklu-kare seçimi: mevcut kare hangi açıya uyuyorsa puanla;
+      // ilk kez yakalanıyorsa veya daha net/doğru kare geldiyse kaydet.
+      const matched = ALL_TARGETS.find(t => t.match(yaw, pitch))
       if (matched) {
-        const blurry = Array.isArray(data.warnings) && data.warnings.some(w => w.includes('bulanık'))
-        if (blurry && (blurRetries[matched.id] ?? 0) < 2) {
-          blurRetries[matched.id] = (blurRetries[matched.id] ?? 0) + 1
-          subEl.textContent = 'Bir saniye sabit durun, net kare yakalanıyor…'
-          return
+        const sc = scoreFrame(matched, data, dist.ideal)
+        const prev = bestScore[matched.id] ?? -1e9
+        const count = upgrades[matched.id] ?? 0
+        const isFirst = !captured[matched.id]
+        const isBetter = count < 4 && sc > prev + 3.5
+        if (isFirst || isBetter) {
+          await saveSlotFrame(matched.id, data, sc)
         }
-        await saveSlotFrame(matched.id, data)
       }
     } catch {
-      yawPill.textContent = 'Sunucu yok — manuel yakalayabilirsiniz'
+      coachEl.className = 'fid-coach warn'
+      coachEl.textContent = 'Sunucuya ulaşılamadı — manuel yakalayabilirsiniz'
     } finally {
       checking = false
     }
@@ -335,10 +483,6 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
   function stopPolling() {
     if (timer) { clearInterval(timer); timer = null }
   }
-
-  const VIRTUAL_CAM_RE = /\b(obs|virtual|snap|manycam|camo|ndi|epoccam|mmhmm|loom)\b/i
-  const BUILTIN_CAM_RE = /(facetime|built-?in|macbook|integrated|hd camera|webcam)/i
-  let selectedDeviceId = null
 
   function stopStream() {
     if (stream) {
@@ -380,7 +524,6 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
     const currentId = activeTrack?.getSettings?.().deviceId || ''
     const currentLabel = activeTrack?.label || ''
 
-    // OBS / sanal kamera açıldıysa otomatik olarak gerçek (FaceTime / dahili) kameraya geç
     if (!selectedDeviceId && VIRTUAL_CAM_RE.test(currentLabel)) {
       const preferred =
         cams.find(c => BUILTIN_CAM_RE.test(c.label) && !VIRTUAL_CAM_RE.test(c.label)) ||
@@ -407,12 +550,14 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
     selectedDeviceId = camSelect.value || null
     if (!active || !selectedDeviceId) return
     try {
-      yawPill.textContent = 'Kamera değiştiriliyor…'
+      coachEl.className = 'fid-coach'
+      coachEl.textContent = 'Kamera değiştiriliyor…'
       await openCamera(selectedDeviceId)
-      yawPill.textContent = 'Hazır'
+      coachEl.textContent = 'Hazır · başınızı yavaşça çevirin'
       updatePrompt()
     } catch {
-      yawPill.textContent = 'Seçilen kamera açılamadı'
+      coachEl.className = 'fid-coach warn'
+      coachEl.textContent = 'Seçilen kamera açılamadı'
     }
   })
 
@@ -423,9 +568,8 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
     updatePrompt()
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      promptEl.textContent = 'Tarayıcı kamera erişimini desteklemiyor'
-      subEl.textContent = 'Fotoğraf Yükle sekmesinden dosya seçebilirsiniz'
-      yawPill.textContent = 'Kamera yok'
+      coachEl.className = 'fid-coach warn'
+      coachEl.textContent = 'Tarayıcı kamera erişimini desteklemiyor'
       manualBtn.disabled = true
       return
     }
@@ -434,14 +578,14 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
       const opened = await openCamera(selectedDeviceId)
       if (!opened) return
       await refreshCameras()
-      yawPill.textContent = 'Hazır'
+      coachEl.className = 'fid-coach'
+      coachEl.textContent = 'Yüzünüzü daireye ortalayın (50–70 cm)'
       updatePrompt()
       stopPolling()
-      timer = setInterval(pollFrame, 350)
+      timer = setInterval(pollFrame, 220)
     } catch {
-      promptEl.textContent = 'Kamera açılamadı'
-      subEl.textContent = 'Tarayıcı kamera iznini kontrol edin veya Fotoğraf Yükle sekmesini kullanın'
-      yawPill.textContent = 'İzin gerekli'
+      coachEl.className = 'fid-coach warn'
+      coachEl.textContent = 'Kamera açılamadı — tarayıcı iznini kontrol edin'
       manualBtn.disabled = true
     }
   }
@@ -454,34 +598,34 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
   }
 
   function reset() {
-    for (const t of TARGETS) {
+    scannedFrames = 0
+    for (const t of ALL_TARGETS) {
       delete captured[t.id]
-      delete blurRetries[t.id]
+      delete bestScore[t.id]
+      delete upgrades[t.id]
       const c = chipEls[t.id]
       if (c) {
         c.chip.classList.remove('done')
         c.thumb.removeAttribute('src')
       }
     }
+    yawPill.textContent = '0 kare tarandı'
     updateRing()
     updatePrompt()
     onResetAll?.()
     if (active && stream && !timer) {
-      timer = setInterval(pollFrame, 350)
+      timer = setInterval(pollFrame, 220)
     }
   }
 
-  manualBtn.addEventListener('click', () => {
-    const target = nextMissing()
-    if (target) saveSlotFrame(target.id, null)
-  })
-
-  resetBtn.addEventListener('click', reset)
-
   function syncFromExternal(validSlotIds, previewUrls = {}) {
-    for (const t of TARGETS) {
+    for (const t of ALL_TARGETS) {
       const ok = validSlotIds.includes(t.id)
       captured[t.id] = ok
+      if (!ok) {
+        delete bestScore[t.id]
+        delete upgrades[t.id]
+      }
       const c = chipEls[t.id]
       if (c) {
         c.chip.classList.toggle('done', ok)
@@ -492,6 +636,13 @@ export function buildFaceIdCapture({ onCapture, onResetAll }) {
     updateRing()
     updatePrompt()
   }
+
+  manualBtn.addEventListener('click', () => {
+    const target = nextMissingMain()
+    if (target) saveSlotFrame(target.id, null, 40)
+  })
+
+  resetBtn.addEventListener('click', reset)
 
   return { panel, start, stop, reset, syncFromExternal }
 }

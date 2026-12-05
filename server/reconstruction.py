@@ -31,6 +31,7 @@ SUBDIVIDE_ITERATIONS = int(os.environ.get("HAYIRLISI_SUBDIVIDE", "2"))
 VIEW_LABELS = {
     "front": "Ön fotoğraf", "right45": "Sağ çapraz fotoğraf", "left45": "Sol çapraz fotoğraf",
     "right90": "Sağ profil fotoğrafı", "left90": "Sol profil fotoğrafı",
+    "up": "Yukarıdan açı fotoğrafı", "down": "Aşağıdan açı fotoğrafı",
 }
 
 

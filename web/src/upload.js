@@ -359,7 +359,7 @@ export function buildUploadScreen(onReady) {
       }
     },
     onResetAll: () => {
-      REQUIRED_SLOTS.forEach(s => clearSlot(s.id))
+      ALL_SLOTS.forEach(s => clearSlot(s.id))
     },
   })
 
@@ -369,7 +369,7 @@ export function buildUploadScreen(onReady) {
     tabCam.classList.toggle('active', isCam)
     filesPanel.classList.toggle('hidden', isCam)
     if (isCam) {
-      const validIds = REQUIRED_SLOTS.filter(s => fileMap[s.id] && stateMap[s.id] === 'ok').map(s => s.id)
+      const validIds = ALL_SLOTS.filter(s => fileMap[s.id] && stateMap[s.id] === 'ok').map(s => s.id)
       const previews = Object.fromEntries(
         validIds.map(id => [id, cards[id]?.preview?.src || ''])
       )

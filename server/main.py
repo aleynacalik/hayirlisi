@@ -150,6 +150,8 @@ def reconstruct(
     left45: UploadFile = File(...),
     right90: UploadFile | None = File(None),
     left90: UploadFile | None = File(None),
+    up: UploadFile | None = File(None),
+    down: UploadFile | None = File(None),
     video: UploadFile | None = File(None),
 ):
     """Yüklenen fotoğraflardan dokulu bir GLB üretir veya önizleme döndürür."""
@@ -168,7 +170,7 @@ def reconstruct(
         }
     else:
         uploads = {"front": front, "right45": right45, "left45": left45,
-                   "right90": right90, "left90": left90}
+                   "right90": right90, "left90": left90, "up": up, "down": down}
         try:
             result = pipeline.reconstruct(
                 {view: upload.file for view, upload in uploads.items() if upload is not None}, dest,

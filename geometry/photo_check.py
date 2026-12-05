@@ -91,7 +91,8 @@ def check_photo(rgb, slot, detector):
     xy = det["lm2d"]
     x0, y0 = xy.min(0)
     x1, y1 = xy.max(0)
-    if (y1 - y0) / h < 0.25:
+    face_ratio = float((y1 - y0) / max(h, 1))
+    if face_ratio < 0.25:
         warnings.append("Yüz çok küçük, kameraya biraz yaklaşın")
     if x0 < 0.01 * w or y0 < 0.01 * h or x1 > 0.99 * w or y1 > 0.99 * h:
         warnings.append("Yüz kadrajdan taşıyor, biraz uzaklaşın")
@@ -100,6 +101,7 @@ def check_photo(rgb, slot, detector):
     xa, xb = int(max(x0, 0)), int(min(x1, w))
     ya, yb = int(max(y0, 0)), int(min(y1, h))
     crop = rgb[ya:yb, xa:xb]
+    sharpness = 0.0
     if crop.size:
         gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
         gray = cv2.resize(gray, (256, 256))
@@ -107,7 +109,8 @@ def check_photo(rgb, slot, detector):
         # Parlaklığa göre normalize Laplacian varyansı: karanlık net fotoğrafta yanlış "bulanık" alarmı vermez
         scale = 128.0 / max(m, 8.0)
         gray_norm = np.clip(gray.astype(np.float64) * scale, 0.0, 255.0)
-        if cv2.Laplacian(gray_norm, cv2.CV_64F).var() < 40:
+        sharpness = float(cv2.Laplacian(gray_norm, cv2.CV_64F).var())
+        if sharpness < 40:
             warnings.append("Fotoğraf bulanık, net bir fotoğraf çekin")
         if m < 60:
             warnings.append("Fotoğraf çok karanlık, daha aydınlık ortamda çekin")
@@ -120,4 +123,12 @@ def check_photo(rgb, slot, detector):
     if smile > 0.35 or b.get("jawOpen", 0) > 0.25:
         warnings.append("Nötr ifadeyle çekin (gülümsemeyin, ağzınızı kapalı tutun)")
 
-    return dict(ok=True, slot_detected=detected, yaw=round(yaw, 1), warnings=warnings)
+    return dict(
+        ok=True,
+        slot_detected=detected,
+        yaw=round(yaw, 1),
+        pitch=round(pitch, 1),
+        face_ratio=round(face_ratio, 3),
+        sharpness=round(sharpness, 1),
+        warnings=warnings,
+    )
