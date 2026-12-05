@@ -133,8 +133,15 @@ def load_flame_verts(path: Path) -> Mesh:
     idx = np.rint(fidx).astype(np.int64)
     if np.abs(fidx - idx).max() > 1e-3:
         raise InputError(f"{path.name}: _FLAME_IDX tam sayı değil")
-    if idx.min() < 0 or idx.max() >= N_FLAME:
+    if idx.min() < 0:
         raise InputError(f"{path.name}: _FLAME_IDX aralık dışı ({idx.min()}..{idx.max()})")
+    if idx.max() >= N_FLAME:
+        # Sunucu Loop alt bölme yaptıysa yeni köşelerin numarası 5023'ün üstündedir (_FLAME_PA/_FLAME_PB taşır).
+        # Ölçüm yalnız asıl 5023 FLAME köşesi üzerinden yapılır.
+        keep = idx < N_FLAME
+        warnings.append(f"{path.name}: alt bölmeyle doğan {int((~keep).sum())} köşe atlandı, "
+                        f"yalnız {int(keep.sum())} FLAME köşesi ölçüldü")
+        pos, idx = pos[keep], idx[keep]
     counts = np.bincount(idx, minlength=N_FLAME)
     missing = int((counts == 0).sum())
     if missing:

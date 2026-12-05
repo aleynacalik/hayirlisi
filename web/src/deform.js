@@ -1,13 +1,27 @@
 const MM = 0.001  // mm -> metre
 
 // UV açılırken bir FLAME köşesi birden fazla GLB köşesine dönüşebilir.
-export function bindFlameTools(tools, flameIndices) {
+// Sunucu mesh'i alt bölmüşse (Loop) yeni köşelerin numarası 5023'ün üstündedir ve GLB'de
+// `_flame_pa` / `_flame_pb` (iki ebeveyn numarası) taşır. Yeni köşenin araç ağırlığı
+// ebeveynlerinin ortalamasıdır: w[çocuk] = 0.5 * (w[pa] + w[pb]). Çocuk numarası her zaman
+// ebeveyninden büyük olduğundan numaralar küçükten büyüğe çözülür. Öznitelik yoksa eski davranış.
+export function bindFlameTools(tools, flameIndices, parentA = null, parentB = null) {
   const groups = new Map()
   for (let i = 0; i < flameIndices.length; i++) {
     const flameIndex = flameIndices[i]
     const vertices = groups.get(flameIndex)
     if (vertices) vertices.push(i)
     else groups.set(flameIndex, [i])
+  }
+
+  const derived = []  // [çocuk numarası, ebeveyn A, ebeveyn B], çocuk numarasına göre artan
+  if (parentA && parentB && parentA.length === flameIndices.length) {
+    for (const [flameIndex, vertices] of groups) {
+      const a = parentA[vertices[0]]
+      const b = parentB[vertices[0]]
+      if (a !== flameIndex || b !== flameIndex) derived.push([flameIndex, a, b])
+    }
+    derived.sort((x, y) => x[0] - y[0])
   }
 
   const meshTools = Object.fromEntries(Object.entries(tools).map(([name, tool]) => {
@@ -17,6 +31,18 @@ export function bindFlameTools(tools, flameIndices) {
       for (const vertex of groups.get(flameIndex) ?? []) {
         idx.push(vertex)
         w.push(tool.w[i])
+      }
+    }
+    if (derived.length && idx.length) {
+      const weight = new Map((tool.idx ?? []).map((flameIndex, i) => [flameIndex, tool.w[i]]))
+      for (const [child, a, b] of derived) {
+        const value = 0.5 * ((weight.get(a) ?? 0) + (weight.get(b) ?? 0))
+        if (value <= 0) continue
+        weight.set(child, value)
+        for (const vertex of groups.get(child)) {
+          idx.push(vertex)
+          w.push(value)
+        }
       }
     }
     return [name, { ...tool, idx, w }]

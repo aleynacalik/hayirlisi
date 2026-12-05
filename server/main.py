@@ -105,7 +105,7 @@ app.mount("/models", StaticFiles(directory=MODELS_DIR), name="models")
 
 
 class EditedMesh(BaseModel):
-    positions_m: list[tuple[FiniteFloat, FiniteFloat, FiniteFloat]] = Field(min_length=1, max_length=65536)
+    positions_m: list[tuple[FiniteFloat, FiniteFloat, FiniteFloat]] = Field(min_length=1, max_length=262144)  # alt bölünmüş GLB (2 tur) ~86 bin köşe
 
 
 @app.post("/api/models/{model_id}/difference")

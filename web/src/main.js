@@ -99,7 +99,9 @@ function registerMesh(geometry, mesh = null) {
   const basePositions = new Float32Array(geometry.attributes.position.array)
   const baseNormals = new Float32Array(geometry.attributes.normal.array)
   const flameIndices = geometry.getAttribute('_flame_idx')?.array ?? []
-  const { meshTools, seams } = bindFlameTools(regions.tools, flameIndices)
+  const parentA = geometry.getAttribute('_flame_pa')?.array ?? null  // alt bölünmüş mesh: ebeveyn numaraları
+  const parentB = geometry.getAttribute('_flame_pb')?.array ?? null
+  const { meshTools, seams } = bindFlameTools(regions.tools, flameIndices, parentA, parentB)
   activeMesh = { geometry, basePositions, baseNormals, meshTools, seams, mesh }
   measure.setMesh(activeMesh)
 }

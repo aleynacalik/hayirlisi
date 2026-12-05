@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
@@ -10,6 +11,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from geometry.subdivide import loop_subdivide, vertex_parents
 from texture.glb import read_glb, write_glb
 from texture.make_flame_template import build_template
 from texture.occlusion import apply_occlusion, shade_factor, vertex_openness
@@ -23,6 +25,8 @@ LANDMARKER_PATH = REPO / "assets" / "face_landmarker.task"
 REGIONS_PATH = REPO / "contract" / "nose_regions.json"
 UV_DIR = REPO / "outputs" / "flame"
 REQUIRED_ASSETS = (FLAME_PATH, EMBEDDING_PATH, LANDMARKER_PATH)
+# Çıktı GLB'sinin Loop alt bölme turu: 0 = kapalı (5023 köşe), 1 = ~23 bin, 2 = ~86 bin köşe.
+SUBDIVIDE_ITERATIONS = int(os.environ.get("HAYIRLISI_SUBDIVIDE", "2"))
 VIEW_LABELS = {
     "front": "Ön fotoğraf", "right45": "Sağ çapraz fotoğraf", "left45": "Sol çapraz fotoğraf",
     "right90": "Sağ profil fotoğrafı", "left90": "Sol profil fotoğrafı",
@@ -34,6 +38,22 @@ SLOT_NAMES = {"front": "ön", "right45": "sağ çapraz", "left45": "sol çapraz"
 
 class BadPhoto(ValueError):
     """Fotoğraf yükleme ekranında gösterilebilecek bir girdi hatası."""
+
+
+def write_model(dest, verts, faces, uv, texture, flame_idx, iterations: int | None = None):
+    """Modeli GLB'ye yazar; `iterations` tur Loop alt bölmeyle yoğunlaştırır (varsayılan SUBDIVIDE_ITERATIONS).
+
+    FLAME'in 5023 köşesi burun ucunu birkaç üçgenle çizer (köşeli/çizgili görünür). Doku UV uzayında
+    olduğundan alt bölmeden sonra aynen geçerli kalır. Yeni köşelerin araç ağırlığını web, ebeveyn
+    numaralarından türetir (_FLAME_PA/_FLAME_PB, bkz. web/src/deform.js).
+    """
+    iterations = SUBDIVIDE_ITERATIONS if iterations is None else iterations
+    parents = None
+    if iterations > 0:
+        verts, faces, uv, flame_idx, history = loop_subdivide(
+            verts, faces, uv, flame_idx, iterations=iterations, return_parents=True)
+        parents = vertex_parents(flame_idx, history)
+    return write_glb(dest, verts, faces, uv, texture, flame_idx, parents=parents)
 
 
 def assign_slots(yaws: dict) -> dict:
@@ -284,7 +304,7 @@ class Reconstructor:
         textured = perf_counter() - started
 
         started = perf_counter()
-        write_glb(dest, verts, self.faces, self.uv, texture, self.flame_idx)
+        write_model(dest, verts, self.faces, self.uv, texture, self.flame_idx)
         return {
             "anchors": {name: fit.verts[index].tolist() for name, index in self.anchor_ids.items()},
             "seconds": {"check": checked, "fit": fit.seconds, "nose": nose_seconds,

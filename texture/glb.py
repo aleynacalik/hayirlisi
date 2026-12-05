@@ -22,6 +22,8 @@ import pygltflib as gl
 from PIL import Image
 
 FLAME_IDX_ATTR = "_FLAME_IDX"
+# Alt bölmeyle doğan köşenin iki ebeveyn numarası (yoksa dosyada hiç bulunmaz).
+FLAME_PARENT_ATTRS = ("_FLAME_PA", "_FLAME_PB")
 
 
 def compute_normals(verts, faces, weld=None) -> np.ndarray:
@@ -72,6 +74,7 @@ def write_glb(
     flame_idx,
     *,
     normals=None,
+    parents=None,
     uv_origin: str = "top",
     jpeg_quality: int = 90,
 ) -> Path:
@@ -83,6 +86,9 @@ def write_glb(
     texture    PIL.Image ya da uint8 (H, W, 3) RGB dizi
     flame_idx  (N,) her GLB kosesinin asil FLAME kose numarasi
     normals    (N, 3) verilmezse flame_idx ile birlestirilerek hesaplanir
+    parents    (pa, pb) her biri (N,): alt bolmeyle dogan kosenin ebeveyn FLAME numaralari.
+               Verilirse _FLAME_PA / _FLAME_PB olarak yazilir; web arac agirligini
+               w[kose] = 0.5 * (w[pa] + w[pb]) ile turetir (bkz. geometry/subdivide.py).
     uv_origin  "top": (0,0) doku resminin sol ustu (glTF kurali, varsayilan).
                "bottom": OpenGL kurali, v ters cevrilir.
     """
@@ -123,15 +129,27 @@ def write_glb(
             raise ValueError(f"normals ({n}, 3) olmali, gelen {nrm.shape}")
     nrm = np.ascontiguousarray(nrm, dtype="<f4")
 
+    parent_f = []
+    if parents is not None:
+        for p in parents:
+            p = np.asarray(p)
+            if p.shape != (n,) or p.min() < 0 or p.max() >= 2**24:
+                raise ValueError(f"parents ({n},) ve 0..2^24 araliginda olmali, gelen {p.shape}")
+            parent_f.append(np.ascontiguousarray(p, dtype="<f4"))
+        if len(parent_f) != 2:
+            raise ValueError("parents (pa, pb) ikilisi olmali")
+
     idx_dtype, idx_comp = ("<u2", gl.UNSIGNED_SHORT) if n <= 65535 else ("<u4", gl.UNSIGNED_INT)
     indices = np.ascontiguousarray(faces.reshape(-1), dtype=idx_dtype)
     jpeg = _texture_to_jpeg(texture, jpeg_quality)
 
     # --- ikili tampon: her parca 4 bayta hizali ---
+    # Sira degismez: 0-3 oznitelikler, 4 indeks, 5 doku, 6-7 (varsa) ebeveyn numaralari.
     parts = [verts.tobytes(), nrm.tobytes(), uv.tobytes(), flame_f.tobytes(), indices.tobytes(), jpeg]
+    parts += [p.tobytes() for p in parent_f]
     blob = bytearray()
     views = []
-    targets = [gl.ARRAY_BUFFER] * 4 + [gl.ELEMENT_ARRAY_BUFFER, None]
+    targets = [gl.ARRAY_BUFFER] * 4 + [gl.ELEMENT_ARRAY_BUFFER, None] + [gl.ARRAY_BUFFER] * len(parent_f)
     for data, target in zip(parts, targets):
         views.append(gl.BufferView(buffer=0, byteOffset=len(blob), byteLength=len(data), target=target))
         blob += _pad4(data)
@@ -144,9 +162,13 @@ def write_glb(
         gl.Accessor(bufferView=3, componentType=gl.FLOAT, count=n, type=gl.SCALAR),
         gl.Accessor(bufferView=4, componentType=idx_comp, count=int(indices.size), type=gl.SCALAR),
     ]
+    for k in range(len(parent_f)):
+        accessors.append(gl.Accessor(bufferView=6 + k, componentType=gl.FLOAT, count=n, type=gl.SCALAR))
 
     attrs = gl.Attributes(POSITION=0, NORMAL=1, TEXCOORD_0=2)
     setattr(attrs, FLAME_IDX_ATTR, 3)
+    for k, name in enumerate(FLAME_PARENT_ATTRS[:len(parent_f)]):
+        setattr(attrs, name, 5 + k)
 
     g = gl.GLTF2(
         asset=gl.Asset(version="2.0", generator="hayirlisi texture/glb.py"),
@@ -221,6 +243,8 @@ def read_glb(path, *, include_texture=True) -> dict:
         "faces": accessor(prim["indices"]).reshape(-1, 3).astype(np.int64),
         "gltf": doc,
     }
+    if all(name in at for name in FLAME_PARENT_ATTRS):
+        result["flame_pa"], result["flame_pb"] = (accessor(at[name]).astype(np.int64) for name in FLAME_PARENT_ATTRS)
     if include_texture:
         img = doc["images"][0]
         ibv = doc["bufferViews"][img["bufferView"]]

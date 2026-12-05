@@ -211,6 +211,26 @@ def loop_subdivide(
     return v, f, u, fidx
 
 
+def vertex_parents(flame_idx: np.ndarray, history: list) -> tuple[np.ndarray, np.ndarray]:
+    """Her GLB köşesi için (ebeveyn A, ebeveyn B) `flame_idx` çifti.
+
+    Orijinal FLAME köşelerinde ikisi de kendi numarasıdır. Alt bölmeyle doğan köşede
+    kenarın iki ucunun numarası; bunlar önceki turun köşesi olabilir (numara her zaman
+    ebeveynlerinden büyüktür). Ağırlık: w[çocuk] = 0.5 * (w[A] + w[B]), küçükten büyüğe.
+    """
+    fidx = np.asarray(flame_idx, dtype=np.int64)
+    top = int(fidx.max()) if len(fidx) else -1
+    for _, _, child in history:
+        if len(child):
+            top = max(top, int(child.max()))
+    lut_a = np.arange(top + 1, dtype=np.int64)
+    lut_b = lut_a.copy()
+    for parent_u, parent_v, child in history:
+        lut_a[child] = parent_u
+        lut_b[child] = parent_v
+    return lut_a[fidx], lut_b[fidx]
+
+
 def subdivide_weights(weights: np.ndarray, parents: list, *, base_size: int | None = None) -> np.ndarray:
     """Orijinal FLAME köşe ağırlıklarını alt bölünmüş `flame_idx` uzayına taşır.
 
