@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -37,6 +38,7 @@ import pygltflib
 N_FLAME = 5023
 FULL_W = 1.0 - 1e-6          # "tam ağırlık" eşiği
 MIDLINE_M = 5e-4             # |x| < 0,5 mm: orta hat, width ölçümüne girmez
+MIDLINE_TOL_MM = 0.05        # orta hat köşelerinin X'te izin verilen kayması
 SEAM_TOL_MM = 0.01           # dikişte çoğaltılmış köşeler arası izin verilen fark
 OUTSIDE_TOL_MM = 0.01        # bölge dışı köşelerde izin verilen hareket
 SYM_TOL_W = 0.05             # ağırlık simetrisi uyarı eşiği
@@ -243,6 +245,13 @@ def _side(base: np.ndarray) -> np.ndarray:
     return s
 
 
+def _rsign(name: str) -> float:
+    """tip_rotation yönü ekip kararı bekliyor. Sağ el kuralında (X ekseni) pozitif açı burun ucunu AŞAĞI indirir.
+    TIP_ROTATION_SIGN=1  : kaydırıcı +15 = sağ el kuralı (bugünkü arayüz, uç iner)
+    TIP_ROTATION_SIGN=-1 : kaydırıcı +15 = uç KALKAR ("kalkıklık" etiketine uygun); arayüz açıyı tersine uygulamalı."""
+    return float(os.environ.get("TIP_ROTATION_SIGN", "1")) if name == "tip_rotation" else 1.0
+
+
 def ref_offset(tool: Tool, value: float, base: np.ndarray) -> np.ndarray:
     """PLAN 1.6'daki araç tanımı: köşe başına beklenen yer değiştirme (metre)."""
     off = np.zeros_like(base)
@@ -256,7 +265,7 @@ def ref_offset(tool: Tool, value: float, base: np.ndarray) -> np.ndarray:
         m = tool.W > 0
         p = base[tool.pivot]
         r = base[m] - p
-        off[m] = _rotate(r, tool.axis, np.radians(value) * tool.W[m]) - r
+        off[m] = _rotate(r, tool.axis, np.radians(value * _rsign(tool.name)) * tool.W[m]) - r
     return off
 
 
@@ -331,10 +340,21 @@ def run_check(base_p: Path, edited_p: Path, changes_p: Path, regions_p: Path,
         if per is None or not len(per):
             row["notes"].append("ölçülebilecek tam ağırlıklı köşe yok")
         else:
-            row["measured"] = float(per.mean())
-            row["max_err"] = float(np.abs(per - v).max())
+            sg = _rsign(n)                       # ölçülen açı = sg · kaydırıcı (yalnız tip_rotation için -1 olabilir)
+            row["measured"] = float(per.mean() * sg)
+            row["max_err"] = float(np.abs(per - v * sg).max())
             if row["max_err"] > tol:
                 row["notes"].append(f"kaydırıcı ile ölçülen arasında fark > {tol} {t.unit}")
+
+        if t.type == "width":
+            # PLAN 1.6: "X'e göre simetrik". Orta hattaki (x≈0) köşeler hiçbir yöne kaymamalı; aksi hâlde
+            # burnun orta hattı yana itilir (ör. işareti `x >= 0 ? 1 : -1` yazılırsa x=0 köşeler +X'e gider).
+            mid = (t.W > 0) & (_side(base) == 0)
+            if mid.any():
+                row["midline_mm"] = float(np.abs(DT[mid, 0]).max() * 1000.0)
+                if row["midline_mm"] > MIDLINE_TOL_MM:
+                    row["notes"].append(f"orta hat köşeleri X'te {row['midline_mm']:.2f} mm kaymış "
+                                        f"({int(mid.sum())} köşe); simetri bozuluyor")
 
         reg = (t.W > 0) & trusted
         if reg.any():
@@ -434,11 +454,13 @@ def _synthetic_mesh(rng) -> tuple[np.ndarray, dict]:
         p[:, 0] = np.maximum(p[:, 0], 0.001)
         return p
 
-    nose = np.column_stack([rng.uniform(0.001, 0.020, 1010),
-                            rng.uniform(-0.035, 0.015, 1010),
-                            rng.uniform(0.092, 0.118, 1010)])
-    half = np.vstack([half_head(1500), nose])                      # 2510
-    mid = np.array([[0, 0.025, 0.098], [0, -0.010, 0.120], [0, -0.030, 0.100]])
+    nose = np.column_stack([rng.uniform(0.001, 0.020, 1009),
+                            rng.uniform(-0.035, 0.015, 1009),
+                            rng.uniform(0.092, 0.118, 1009)])
+    half = np.vstack([half_head(1500), nose])                      # 2509
+    # Son üçü çapa (nasion, pronasale, subnasale); öndeki ikisi genişlik araçlarının bölgesinde orta hat köşesi
+    mid = np.array([[0, -0.014, 0.110], [0, 0.005, 0.100],
+                    [0, 0.025, 0.098], [0, -0.010, 0.120], [0, -0.030, 0.100]])
     verts = np.vstack([half, half * [-1, 1, 1], mid])              # 5023
     perm = rng.permutation(N_FLAME)
     verts = verts[perm]
@@ -564,6 +586,17 @@ def self_test(verbose: bool = False) -> int:
             return off
         results.append(case("dorsum + bölge dışı bir köşe 1 mm kaymış", {"dorsum": -2.0}, False, tweak=far_move))
         results.append(case("dikiş: bir köşenin kopyası ayrı kaymış", {"dorsum": -2.0}, False))
+
+        def midline_bug(off):
+            """K3'ün olası hatası: işaret `x >= 0 ? 1 : -1` -> x=0 köşeler +X'e gider."""
+            off = off.copy()
+            t = tools["tip_width"]
+            mid = (t.W > 0) & (np.abs(base[:, 0]) < MIDLINE_M)
+            assert mid.any(), "sahte ağda tip_width bölgesinde orta hat köşesi olmalı"
+            off[mid, 0] += (-2.0 / 2000.0) * t.W[mid]
+            return off
+        results.append(case("width orta hat köşeleri kaymış (x>=0 ? +1 hatası)", {"tip_width": -2.0}, False,
+                            tweak=midline_bug))
 
         def weak_max(r):
             r["tools"]["dorsum"]["w"] = [w * 0.9 for w in r["tools"]["dorsum"]["w"]]
