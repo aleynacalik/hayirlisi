@@ -32,7 +32,7 @@ const PANEL_STYLE = `
  * @param {Function} onReset  - () => void
  * @returns {{ panel: HTMLElement, getValues: () => Object, resetAll: () => void }}
  */
-export function buildToolPanel(regions, onChange, onReset) {
+export function buildToolPanel(regions, onChange, onReset, onToolFocus) {
   const style = document.createElement('style')
   style.textContent = PANEL_STYLE
   document.head.appendChild(style)
@@ -69,6 +69,8 @@ export function buildToolPanel(regions, onChange, onReset) {
       onChange(name, 0)
     })
 
+    slider.addEventListener('focus', () => onToolFocus?.(name, tool.view))
+    slider.addEventListener('pointerdown', () => onToolFocus?.(name, tool.view))
     slider.addEventListener('input', () => {
       const val = parseFloat(slider.value)
       valDisplay.textContent = `${val.toFixed(1)} ${tool.unit}`

@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { applyDeformations } from './deform.js'
 import { buildToolPanel } from './panel.js'
 import { buildUploadScreen } from './upload.js'
+import { CameraAnimator, buildViewBar } from './views.js'
 import regions from '../../contract/nose_regions.json'
 
 // --- Renderer ---
@@ -40,6 +41,10 @@ controls.maxDistance = 1.5
 controls.target.set(0, 0.02, 0)
 controls.update()
 
+// --- Kamera animasyon yöneticisi ---
+const camAnim = new CameraAnimator(camera, controls)
+const faceCenter = new THREE.Vector3(0, 0.02, 0)   // pronasale; sunucudan güncellenir
+
 // --- Deformasyon durumu ---
 let activeMesh = null
 let toolValues = Object.fromEntries(Object.keys(regions.tools).map(k => [k, 0]))
@@ -70,10 +75,7 @@ function loadGLB(url) {
     (gltf) => {
       scene.add(gltf.scene)
       gltf.scene.traverse(obj => {
-        if (obj.isMesh && !activeMesh) {
-          registerMesh(obj.geometry)
-          // anchors'ı sunucudan gelen data.anchors ile güncelleyebiliriz (aşağıda)
-        }
+        if (obj.isMesh && !activeMesh) registerMesh(obj.geometry)
       })
     },
     undefined,
@@ -88,37 +90,56 @@ function addFallbackSphere() {
   registerMesh(geo)
 }
 
-// --- Araç paneli (canvas arkasında başlar, upload bitince görünür) ---
-const toolPanel = buildToolPanel(
+// --- Görünüm çubuğu (başta gizli) ---
+const { bar: viewBar, setActive: setViewActive } = buildViewBar((viewId) => {
+  camAnim.goTo(viewId, faceCenter)
+})
+viewBar.style.display = 'none'
+
+// --- Araç paneli (başta gizli) ---
+const { panel: toolPanel, getValues, resetAll } = buildToolPanel(
   regions,
   (name, val) => { toolValues[name] = val; applyToMesh() },
   () => {
     toolValues = Object.fromEntries(Object.keys(regions.tools).map(k => [k, 0]))
     applyToMesh()
+  },
+  (name, viewId) => {
+    // F7: araç seçilince referans görünüme yumuşak geçiş
+    if (viewId) {
+      setViewActive(viewId)
+      camAnim.goTo(viewId, faceCenter)
+    }
   }
 )
-toolPanel.panel.style.display = 'none'
+toolPanel.style.display = 'none'
 
 // --- Yükleme ekranı ---
 buildUploadScreen((data) => {
-  // Sunucu cevabından model_url ve anchors'ı al
-  if (data?.anchors) {
+  if (data?.anchors?.pronasale) {
+    const [x, y, z] = data.anchors.pronasale
+    faceCenter.set(x, y, z)
     Object.entries(data.anchors).forEach(([k, v]) => { anchors[k] = v })
   }
 
   if (data?.model_url) {
     loadGLB(data.model_url)
   } else {
-    // Geliştirme sırasında: template.glb veya küre
     loader.load(
       '/sample/template.glb',
-      (gltf) => { scene.add(gltf.scene); gltf.scene.traverse(o => { if (o.isMesh && !activeMesh) registerMesh(o.geometry) }) },
+      (gltf) => {
+        scene.add(gltf.scene)
+        gltf.scene.traverse(o => { if (o.isMesh && !activeMesh) registerMesh(o.geometry) })
+      },
       undefined,
       () => addFallbackSphere()
     )
   }
 
-  toolPanel.panel.style.display = ''
+  toolPanel.style.display = ''
+  viewBar.style.display = ''
+  camAnim.goTo('front', faceCenter)
+  setViewActive('front')
 })
 
 // --- Canlı saat ---
@@ -137,6 +158,7 @@ window.addEventListener('resize', () => {
 // --- Animate loop ---
 function animate() {
   requestAnimationFrame(animate)
+  camAnim.tick()
   controls.update()
   renderer.render(scene, camera)
 }
