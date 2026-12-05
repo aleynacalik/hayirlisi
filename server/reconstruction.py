@@ -119,8 +119,9 @@ def _grabcut_foreground(rgb, core, outline, points):
             cv2.grabCut(small_rgb, gc_mask, None, bgd_model, fgd_model, 3, cv2.GC_INIT_WITH_MASK)
             gc_fg = ((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD)).astype(np.uint8)
             gc_fg = cv2.morphologyEx(gc_fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-            collar_y = int(round(chin_y + 0.16 * face_h))
-            gc_fg[collar_y:, :] = 0
+            # Çene altından itibaren kıyafet/kapüşon yakasını GrabCut'tan çıkar (boyun teni skin maskesinden gelir)
+            collar_y = int(round(chin_y - 0.04 * face_h))
+            gc_fg[max(0, collar_y):, :] = 0
             # Silüet maskesi: yumuşak büyütme (256px merdiven basamağı burunda çıkıntı yapmasın)
             fg_sil_f = cv2.resize(gc_fg.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
             fg_sil = (cv2.GaussianBlur(fg_sil_f, (0, 0), 3.0) > 0.5).astype(np.uint8)

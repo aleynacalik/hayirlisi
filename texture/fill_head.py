@@ -221,24 +221,23 @@ def _fill_head_3d(
     ay, ax = uy[apply_mask], ux[apply_mask]
     apos = upos[apply_mask]
 
-    # Doğal kafa saçı + eğrisel ense saç çizgisi + kulak koruması (tüm FLAME kafaları için oransal)
+    # Doğal kafa saçı + eğrisel ense saç çizgisi + dar kulak koruması (tüm FLAME kafaları için oransal)
     # Arkada ense ortasında y ≈ 0.37, kulak arkasına doğru hafif kıvrımlı (0.33)
     x_rel = np.clip(np.abs(apos[:, 0]) / x_half, 0.0, 1.0)
     nape_y = y_min + (0.37 - 0.04 * (x_rel ** 2)) * y_span
 
-    crown_w = _smoothstep(apos[:, 1], y_min + 0.68 * y_span, y_min + 0.84 * y_span)
-    back_w = _smoothstep(-apos[:, 2], -(z_mid + 0.01 * z_span), -(z_mid - 0.08 * z_span))
-    above_nape = _smoothstep(apos[:, 1], nape_y - 0.04 * y_span, nape_y + 0.06 * y_span)
+    crown_w = _smoothstep(apos[:, 1], y_min + 0.68 * y_span, y_min + 0.82 * y_span)
+    back_w = _smoothstep(-apos[:, 2], -(z_mid + 0.03 * z_span), -(z_mid - 0.05 * z_span))
+    above_nape = _smoothstep(apos[:, 1], nape_y - 0.04 * y_span, nape_y + 0.05 * y_span)
     hair_w = np.clip(np.maximum(crown_w, back_w * above_nape), 0.0, 1.0).astype(np.float32)
 
-    # 3D kulak çıkıntısı koruması: kulaklar her FLAME kafasında yan dışta (|x| > 0.76) ve orta Y'dedir.
-    # Kulak üzerine saç boyanmasını önle, temiz ten tonuna bırak.
-    ear_x = _smoothstep(x_rel, 0.72, 0.86)
-    ear_y = _smoothstep(apos[:, 1], y_min + 0.34 * y_span, y_min + 0.42 * y_span) * (
-        1.0 - _smoothstep(apos[:, 1], y_min + 0.58 * y_span, y_min + 0.66 * y_span)
+    # Yalnız gerçekten dışa taşan kulak kepçesi (|x| > 0.86) korunur; kulak arkası kafatası saç kalır.
+    ear_x = _smoothstep(x_rel, 0.86, 0.94)
+    ear_y = _smoothstep(apos[:, 1], y_min + 0.38 * y_span, y_min + 0.44 * y_span) * (
+        1.0 - _smoothstep(apos[:, 1], y_min + 0.56 * y_span, y_min + 0.62 * y_span)
     )
-    ear_z = _smoothstep(apos[:, 2], z_mid - 0.14 * z_span, z_mid - 0.04 * z_span) * (
-        1.0 - _smoothstep(apos[:, 2], z_mid + 0.08 * z_span, z_mid + 0.18 * z_span)
+    ear_z = _smoothstep(apos[:, 2], z_mid - 0.06 * z_span, z_mid + 0.01 * z_span) * (
+        1.0 - _smoothstep(apos[:, 2], z_mid + 0.08 * z_span, z_mid + 0.15 * z_span)
     )
     ear_protect = np.clip(ear_x * ear_y * ear_z, 0.0, 1.0).astype(np.float32)
     hair_w = hair_w * (1.0 - ear_protect)
@@ -260,32 +259,45 @@ def _fill_head_3d(
     ) * shading[:, None]
 
     # Ense ve boyun altı yumuşak sönümleme
-    neck_fade = (0.56 + 0.44 * _smoothstep(apos[:, 1], y_min, y_min + 0.18 * y_span))[:, None]
+    neck_fade = (0.58 + 0.42 * _smoothstep(apos[:, 1], y_min, y_min + 0.18 * y_span))[:, None]
     nape_skin = skin_color[None, :] * (0.94 * neck_fade)
     target_rgb = hair_w[:, None] * hair_rgb + (1.0 - hair_w[:, None]) * nape_skin
 
-    # Fotoğrafta görünen sınırdan 3D mesafe ile yumuşak geçiş (UV dikişlerinden bağımsız!)
+    # Fotoğrafta görünen sınırdan k=8 ters-mesafe ağırlıklı (IDW) 3D geçiş:
+    # k=1 Voronoi poligon yamalarını tamamen yok eder, UV dikişi sızması yapmaz.
     vis_idx = np.flatnonzero(vis_s)
-    step = max(1, len(vis_idx) // 8000)
+    step = max(1, len(vis_idx) // 10000)
     sample_idx = vis_idx[::step]
     vis_pts = pos[sample_idx]
-    tex_soft = _fast_blur_rgb(tex.astype(np.float32), sigma=8.0, ds=4)
-    vis_rgb = tex_soft[sy[sample_idx], sx[sample_idx]]
+    vis_rgb = tex[sy[sample_idx], sx[sample_idx]].astype(np.float32)
 
     tree = cKDTree(vis_pts)
-    dist_3d, nn = tree.query(apos, k=1, workers=-1)
-    edge_rgb = vis_rgb[nn]
+    k_nn = min(8, len(vis_pts))
+    dists, nn = tree.query(apos, k=k_nn, workers=-1)
+    if k_nn == 1:
+        dists = dists[:, None]
+        nn = nn[:, None]
+    inv_w = 1.0 / ((dists.astype(np.float32) + 0.004) ** 2)
+    inv_w /= inv_w.sum(axis=1, keepdims=True)
+    edge_rgb = (vis_rgb[nn] * inv_w[:, :, None]).sum(axis=1)
+    dist_3d = dists[:, 0].astype(np.float32)
 
-    # Boyun/yaka bölgesinde koyu kıyafet/kapüşon rengi ten renginden çok farklıysa boyuna yayma
-    lower_neck = 1.0 - _smoothstep(apos[:, 1], y_min + 0.24 * y_span, y_min + 0.40 * y_span)
-    edge_skin_diff = np.linalg.norm(edge_rgb - skin_color[None, :], axis=1)
-    collar_suppress = lower_neck * _smoothstep(edge_skin_diff, 28.0, 62.0) * (1.0 - hair_w)
+    # Saç bölgesinde kulak/ten kenarının saça sızmasını, boyunda ise koyu yaka sızmasını önle
+    edge_to_hair = np.linalg.norm(edge_rgb - hair_base[None, :], axis=1)
+    edge_to_skin = np.linalg.norm(edge_rgb - skin_color[None, :], axis=1)
+    # Saç bölgesindeki kenar rengi aslında kulak/ten rengiyse doğrudan saç dokusuna geç
+    skin_in_hair = hair_w * _smoothstep(edge_to_hair - edge_to_skin, 10.0, 40.0)
+    edge_rgb = edge_rgb * (1.0 - skin_in_hair[:, None]) + hair_rgb * skin_in_hair[:, None]
+
+    # Boyun/yaka bölgesinde koyu kıyafet rengi boyuna yayılmasın
+    lower_neck = 1.0 - _smoothstep(apos[:, 1], y_min + 0.24 * y_span, y_min + 0.42 * y_span)
+    collar_suppress = lower_neck * _smoothstep(edge_to_skin, 25.0, 58.0) * (1.0 - hair_w)
     edge_rgb = edge_rgb * (1.0 - collar_suppress[:, None]) + nape_skin * collar_suppress[:, None]
 
-    # Şakak/tepe saç geçişini yumuşat (~3.2 cm), kulak ve boyunda temiz ten geçişi yap
-    base_feather = max(float(feather_m), 0.13 * y_span)
-    f_dist = base_feather * (1.05 * hair_w + 0.55 * (1.0 - hair_w))
-    blend = np.clip(dist_3d.astype(np.float32) / np.maximum(f_dist, 1e-4), 0.0, 1.0)
+    # Yumuşak geçiş bandı: saçta ~2.2 cm, boyunda ~1.4 cm
+    base_feather = max(float(feather_m), 0.095 * y_span)
+    f_dist = base_feather * (1.0 * hair_w + 0.6 * (1.0 - hair_w))
+    blend = np.clip(dist_3d / np.maximum(f_dist, 1e-4), 0.0, 1.0)
     blend = (blend * blend * (3.0 - 2.0 * blend))[:, None]
 
     final_rgb = (1.0 - blend) * edge_rgb + blend * target_rgb
