@@ -150,8 +150,19 @@ def _skin_and_core(rgb, detection):
     return core, skin_matches, points
 
 
-def _head_outline(shape, camera, verts):
+def _head_outline(shape, camera, verts, faces=None):
+    """Gerçek içbükey FLAME kafasının projeksiyon maskesi (alın-burun arası havayı köprülemez)."""
+    h, w = shape[:2]
     projected = (verts @ camera["R"].T)[:, :2] * [camera["s"], -camera["s"]] + camera["t"][:2]
+    if faces is not None:
+        scale = min(1.0, 256.0 / max(h, w))
+        sw, sh = max(32, int(round(w * scale))), max(32, int(round(h * scale)))
+        small = np.zeros((sh, sw), np.uint8)
+        pts = np.rint(projected * scale).astype(np.int32)
+        tris = pts[faces]
+        for tri in tris:
+            cv2.fillConvexPoly(small, tri, 1)
+        return cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
     outline = np.zeros(shape, np.uint8)
     cv2.fillConvexPoly(outline, cv2.convexHull(np.rint(projected).astype(np.int32)), 1)
     return outline
@@ -165,26 +176,31 @@ def _connected_to_core(mask, core):
     return (labels == core_labels[0]).astype(np.uint8)
 
 
-def prepare_view_masks(rgb, detection, camera, verts):
-    """GrabCut'ı bir kez çalıştırır; silüet maskesi + sonradan güncel kafa için doku maskesi parçalarını döner."""
+def prepare_view_masks(rgb, detection, camera, verts, faces=None):
+    """GrabCut'ı bir kez çalıştırır; içbükey kafa maskesiyle alın-burun boşluğunu korur."""
     core, skin_matches, points = _skin_and_core(rgb, detection)
-    outline = _head_outline(rgb.shape[:2], camera, verts)
-    fg_tex, fg_sil = _grabcut_foreground(rgb, core, outline, points)
-    sil_mask = _connected_to_core((core | fg_sil | (outline & skin_matches)).astype(np.uint8), core)
-    return dict(core=core, skin=skin_matches, fg_tex=fg_tex, sil=sil_mask)
+    outline = _head_outline(rgb.shape[:2], camera, verts, faces=faces)
+    # GrabCut kesin ön-planı: içbükey kafanın içi (alın-burun ucu arasındaki boş havayı ASLA işaretlemez)
+    k_er = max(5, int(round(min(rgb.shape[:2]) * 0.015)) | 1)
+    safe_core = (core & cv2.erode(outline, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_er, k_er)))).astype(np.uint8)
+    if safe_core.sum() < 64:
+        safe_core = core
+    fg_tex, fg_sil = _grabcut_foreground(rgb, safe_core, outline, points)
+    sil_mask = _connected_to_core((fg_sil | (outline & skin_matches)).astype(np.uint8), safe_core)
+    return dict(core=safe_core, skin=skin_matches, fg_tex=fg_tex, sil=sil_mask)
 
 
-def finalize_texture_mask(cache, camera, verts):
-    """İnce ayar sonrası büyümüş saçlı deri/burun konturuna göre son doku maskesini üretir."""
-    outline = _head_outline(cache["core"].shape, camera, verts)
+def finalize_texture_mask(cache, camera, verts, faces=None):
+    """İnce ayar sonrası gerçek içbükey kafa/burun konturuna göre son doku maskesini üretir."""
+    outline = _head_outline(cache["core"].shape, camera, verts, faces=faces)
     combined = (cache["core"] | (outline & (cache["skin"] | cache["fg_tex"]))).astype(np.uint8)
     return _connected_to_core(combined, cache["core"])
 
 
-def texture_mask(rgb, detection, camera, verts):
+def texture_mask(rgb, detection, camera, verts, faces=None):
     """Yüz, saç, kulak ve boynu kapsayan; arka plan duvarını dışlayan ön-plan maskesi."""
-    cache = prepare_view_masks(rgb, detection, camera, verts)
-    return finalize_texture_mask(cache, camera, verts)
+    cache = prepare_view_masks(rgb, detection, camera, verts, faces=faces)
+    return finalize_texture_mask(cache, camera, verts, faces=faces)
 
 
 class Reconstructor:
@@ -269,7 +285,21 @@ class Reconstructor:
                     warnings.append("Videodan ek bir net açı seçilemedi. Fotoğraflar kullanıldı.")
             checked = perf_counter() - started
             try:
-                fit = self.fitter.fit_observations(observations, images)
+                # 90° tam yan profil fotoğrafları genel yüz şeklini (beta/psi) bozmaması için önce
+                # temel açılarla kafayı oturt, ardından yan profil kameralarını sabit kafaya hizala.
+                profile_views = [v for v in ("right90", "left90") if v in observations]
+                core_obs = {v: d for v, d in observations.items() if v not in ("right90", "left90")}
+                fit = self.fitter.fit_observations(core_obs, images)
+                for pv in profile_views:
+                    cam_p, rep_p = self.fitter.fit_camera_for_view(fit.verts, pv, observations[pv])
+                    if (
+                        np.isfinite(cam_p["R"]).all()
+                        and np.isfinite(cam_p["t"]).all()
+                        and np.isfinite(cam_p["s"])
+                        and cam_p["s"] > 0
+                    ):
+                        fit.cams.append(cam_p)
+                        fit.reproj_px[pv] = rep_p
             except np.linalg.LinAlgError as error:
                 raise BadPhoto("Kamera açısı hesaplanamadı. Fotoğrafları değiştirip tekrar deneyin.") from error
 
@@ -282,12 +312,15 @@ class Reconstructor:
                 raise BadPhoto("Yüz modeli hesaplanamadı. Başka açılardan çekilmiş fotoğraflarla deneyin.")
 
             started = perf_counter()
+            flame_faces = self.fitter.flame.faces
             mask_caches = {
-                c["view"]: prepare_view_masks(images[c["view"]], observations[c["view"]], c, fit.verts)
+                c["view"]: prepare_view_masks(
+                    images[c["view"]], observations[c["view"]], c, fit.verts, faces=flame_faces
+                )
                 for c in fit.cams
             }
             sil_masks = {v: mc["sil"] for v, mc in mask_caches.items()}
-            # 52 yoğun dış-burun noktası + tam çözünürlüklü RGB yan profil silüeti (kemer ve uç otursun)
+            # Tam çözünürlüklü Lab Viterbi 1:1 yan profil konturu + pürüzsüz 3D difüzyon
             refined = refine_nose(
                 self.fitter, fit, observations,
                 sil_masks=sil_masks, images=images,
@@ -302,12 +335,13 @@ class Reconstructor:
         # Kamerası zayıf hizalanmış isteğe bağlı ek açılar (ör. 90° profil) burun dokusunda çiftleme yapmasın.
         tex_cams = [
             c for c in fit.cams
-            if c["view"] in SLOT_NAMES or fit.reproj_px.get(c["view"], {}).get("nose", 0.0) <= 8.0
+            if c["view"] in SLOT_NAMES or fit.reproj_px.get(c["view"], {}).get("nose", 0.0) <= 6.5
         ]
         if not tex_cams:
             tex_cams = fit.cams
+        flame_faces = self.fitter.flame.faces
         masks = {
-            c["view"]: finalize_texture_mask(mask_caches[c["view"]], c, fit.verts)
+            c["view"]: finalize_texture_mask(mask_caches[c["view"]], c, fit.verts, faces=flame_faces)
             for c in tex_cams
         }
 

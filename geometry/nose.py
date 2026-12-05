@@ -1,16 +1,19 @@
-"""Burun ince ayarı (PLAN 1.3): burun bölgesinde serbest köşe ofsetleri + profil silüeti.
+"""Burun ince ayarı (PLAN 1.3): 1:1 Viterbi yan profil konturu + pürüzsüz 3D difüzyon.
 
-V' = V + m ⊙ D   (m: kenarda 0'a inen maske ağırlığı, D: ofset, mm cinsinden optimize edilir)
-Kayıp: 52 yoğun dış-burun noktasının izdüşüm hatası (yan görünümler profil için ağırlıklı)
-       + λS·silüet kaybı (45°/yan fotoğraflardaki gerçek burun profil kenarı)
-       + λL·||L(V') − L(V)||²  (Laplacian: pürüzsüz, dikiş yok)  + λD·||D||²
+V' = V + m ⊙ S³(D)   (m: kenarda 0'a inen maske ağırlığı, S³: 3 turlu Laplacian difüzyon)
+Yan profil fotoğrafı (|yaw| >= 48°) varsa tam çözünürlüklü Lab uzayında dinamik programlama
+(Viterbi) ile alın -> burun kökü -> burun sırtı -> burun ucu -> üst dudak hattı çıkarılır;
+alın ve üst dudak çapa noktalarına kilitlenerek kamera kayması sıfırlanır ve fotoğraftaki
+burun profili (düz, kemerli, kavisli, kalkık veya uzun) 1'e 1 modele aktarılır.
 """
 import json
 from dataclasses import replace
 from pathlib import Path
 
+import cv2
 import numpy as np
 import scipy.sparse as sp
+from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import cKDTree
 import torch
 
@@ -19,16 +22,16 @@ from .landmarks import yaw_deg
 REPO = Path(__file__).resolve().parents[1]
 NOSE_JSON = REPO / "contract" / "nose_regions.json"
 
-LAMBDA_L = 0.40
-LAMBDA_D = 0.012
-LAMBDA_SIL = 1.25
+LAMBDA_L = 0.25
+LAMBDA_D = 0.004
+LAMBDA_SIL = 2.20
 PX_SCALE = 10.0
 
-# Yan optik profil silüeti varken MediaPipe'ın kemeri düzleştiren burun sırtı ve üst yan duvar noktaları.
-# Ön görünümde (|yaw| < 20°) tam ağırlıkta kalırlar; yan görünümlerde gerçek fotoğraf silüetinin önüne geçmesinler.
-DORSAL_BRIDGE_MP = {
-    6, 197, 195, 5, 4, 1,
-    122, 351, 196, 419, 3, 248, 51, 281,
+# Temiz 1:1 optik profil konturu varken yan görünümlerde silüetle çelişmemesi için
+# ağırlığı düşürülen MediaPipe burun sırtı / uç profil noktaları (ön görünümde 1.0 kalırlar).
+DORSAL_PROFILE_MP = {
+    168, 6, 197, 195, 5, 4, 1, 19, 94,
+    122, 351, 196, 419, 3, 248, 51, 281, 45, 275,
 }
 
 
@@ -48,7 +51,7 @@ def _dist_seg(P, a, b):
     return np.linalg.norm(P - (a + t[:, None] * ab), axis=1)
 
 
-def nose_mask(V0, anchors=None, r_dorsum=0.020, r_alar=0.012):
+def nose_mask(V0, anchors=None, r_dorsum=0.022, r_alar=0.013):
     """Şablondan burun maskesi: (idx, m). m kenarda 0, merkezde 1. Dudak ve yanak dışarıda."""
     if anchors is None:
         anchors = _load_anchors()
@@ -56,7 +59,7 @@ def nose_mask(V0, anchors=None, r_dorsum=0.020, r_alar=0.012):
     d = _dist_seg(V0, A["nasion"], A["pronasale"]) / r_dorsum
     d = np.minimum(d, np.linalg.norm(V0 - A["alar_l"], axis=1) / r_alar)
     d = np.minimum(d, np.linalg.norm(V0 - A["alar_r"], axis=1) / r_alar)
-    # Kolumella ve burun ucu alt eğimi de serbest kalsın; üst dudak (subnasale - 2 mm altı) sabit
+    # Burun ucu ve kolumella serbest kalsın; üst dudak (subnasale - 2 mm altı) sabit
     ok = (V0[:, 2] > A["subnasale"][2] - 0.012) & (V0[:, 1] > A["subnasale"][1] - 0.002)
     m = np.where(ok, _smoothstep(d, 1.0), 0.0)
     idx = np.where(m > 0)[0]
@@ -78,20 +81,95 @@ def _mesh_edges(faces):
     return np.unique(e, axis=0)
 
 
-def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, sil_masks, anchors, images=None):
-    """Yan fotoğraflardaki ön-plan maskesi + tam çözünürlüklü RGB kenardan gerçek burun profilini çıkarır.
+def _scanline_extremum(u0, u1, v0, v1, vj, dir_sign):
+    """Tarama çizgisini (vj) kesen kenarların dir_sign yönündeki en dış u kesişimini döner."""
+    cross = ((v0 <= vj) & (v1 >= vj)) | ((v1 <= vj) & (v0 >= vj))
+    ei = np.flatnonzero(cross)
+    if not len(ei):
+        return None
+    dv = v1[ei] - v0[ei]
+    safe = np.where(np.abs(dv) > 1e-6, dv, 1.0)
+    al = np.where(np.abs(dv) > 1e-6, (vj - v0[ei]) / safe, 0.5)
+    al = np.clip(al, 0.0, 1.0)
+    u_c = (1.0 - al) * u0[ei] + al * u1[ei]
+    return float(u_c[np.argmax(dir_sign * u_c)])
 
-    Önemli: kalın yatay bant yerine tam tarama çizgisi - üçgen kenarı kesişimi (u_cross) kullanılır;
-    böylece burun sırtı eğiminden doğan 2-3 px sapma sıfırlanır ve kemer milimetrik yakalanır.
+
+def _viterbi_profile_contour(lab_grid, valid_row, skin_lab, bg_lab, half_w):
+    """Lab koridorunda alın->burun->üst dudak fiziksel sınırını dinamik programlama (Viterbi) ile izler.
+
+    lab_grid: (M, K, 3) float32, K = 2*half_w + 1 (k=0 iç taraf, k=K-1 dış arka plan)
+    Döner: (u_offset_px (M,), row_grad (M,), row_contrast (M,))
+    """
+    M, K, _ = lab_grid.shape
+    diff_sb = skin_lab[None, :] - bg_lab  # (M, 3)
+    contrast = np.linalg.norm(diff_sb, axis=1)  # (M,)
+    unit_sb = diff_sb / np.maximum(contrast[:, None], 1e-6)
+
+    # Her aday sınır k için yönlü Lab kenar sıçraması + bölge uyumu
+    score = np.full((M, K), -1e3, dtype=np.float64)
+    grad_map = np.zeros((M, K), dtype=np.float64)
+    for k in range(2, K - 2):
+        in_c = 0.5 * (lab_grid[:, k - 1] + lab_grid[:, k])
+        out_c = 0.5 * (lab_grid[:, k + 1] + lab_grid[:, k + 2])
+        # Yalnız ten -> arka plan yönündeki geçiş pozitif puan alır (parlama/gölge içi kenarları eler)
+        dir_grad = np.sum((in_c - out_c) * unit_sb, axis=1)
+        # Bölge uyumu: iç piksel tene, dış piksel arka plana yakın olmalı
+        d_in_skin = np.linalg.norm(in_c - skin_lab[None, :], axis=1)
+        d_in_bg = np.linalg.norm(in_c - bg_lab, axis=1)
+        d_out_skin = np.linalg.norm(out_c - skin_lab[None, :], axis=1)
+        d_out_bg = np.linalg.norm(out_c - bg_lab, axis=1)
+        region = 0.20 * ((d_in_bg - d_in_skin) + (d_out_skin - d_out_bg))
+        ok = valid_row & (contrast >= 16.0)
+        grad_map[:, k] = np.where(ok, np.maximum(dir_grad, 0.0), 0.0)
+        score[:, k] = np.where(ok, dir_grad + region, 0.0)
+
+    # Viterbi ileri geçiş: komşu satırlar arasında yumuşak ofset değişimi (dk^2 cezası)
+    dp = np.full((M, K), -1e9, dtype=np.float64)
+    back = np.zeros((M, K), dtype=np.int32)
+    dp[0, 2 : K - 2] = score[0, 2 : K - 2]
+    max_step = 4
+    step_pen = 2.0
+    for j in range(1, M):
+        prev = dp[j - 1]
+        for k in range(2, K - 2):
+            lo = max(2, k - max_step)
+            hi = min(K - 2, k + max_step + 1)
+            ks = np.arange(lo, hi)
+            cand = prev[lo:hi] - step_pen * ((k - ks) ** 2)
+            bi = int(np.argmax(cand))
+            dp[j, k] = score[j, k] + cand[bi]
+            back[j, k] = lo + bi
+
+    # Geri izleme + alt-piksel parabolik iyileştirme
+    k_opt = np.zeros(M, dtype=np.int32)
+    k_opt[M - 1] = int(np.argmax(dp[M - 1, 2 : K - 2])) + 2
+    for j in range(M - 2, -1, -1):
+        k_opt[j] = back[j + 1, k_opt[j + 1]]
+
+    k_sub = k_opt.astype(np.float64)
+    row_grad = np.zeros(M, dtype=np.float64)
+    for j in range(M):
+        kc = k_opt[j]
+        row_grad[j] = grad_map[j, kc]
+        if 2 < kc < K - 3:
+            s_l, s_c, s_r = score[j, kc - 1], score[j, kc], score[j, kc + 1]
+            denom = s_l - 2.0 * s_c + s_r
+            if denom < -1e-4:
+                k_sub[j] = kc + np.clip(0.5 * (s_l - s_r) / denom, -0.5, 0.5)
+    # Sınır k ve k+1 ortasında (+0.5 px) yer alır
+    return (k_sub + 0.5) - half_w, row_grad, contrast
+
+
+def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors, max_err_by_cam=None):
+    """Tam çözünürlüklü yan fotoğraflardan alın+üst dudak kilitli 1:1 Viterbi burun profili çıkarır.
+
     Döner: ([(cam_idx, edge_a_np, edge_b_np, vj_float, dir_sign, u_target_px), ...], set_of_sil_cam_indices)
     """
-    if not sil_masks:
+    if not images:
         return [], set()
     targets = []
     sil_cams = set()
-    p_nas = V0[anchors["nasion"]]
-    p_tip = V0[anchors["pronasale"]]
-    p_sub = V0[anchors["subnasale"]]
 
     edges = _mesh_edges(faces)
     in_nose = np.zeros(len(V0), dtype=bool)
@@ -102,16 +180,18 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, sil_masks, ancho
 
     for k, cam in enumerate(cams):
         view = cam["view"]
-        mask = sil_masks.get(view)
-        if mask is None:
+        rgb = images.get(view)
+        if rgb is None:
             continue
-        rgb = images.get(view) if images else None
+        if max_err_by_cam is not None and max_err_by_cam[k] > 12.5:
+            continue
         R, s, t = np.asarray(cam["R"], dtype=np.float64), float(cam["s"]), np.asarray(cam["t"], dtype=np.float64)
         yaw = yaw_deg(R)
-        if abs(yaw) < 25.0:
+        # Burun sırtı karşı yanağın önüne ancak ~48° ve üstünde temiz çıkar
+        if abs(yaw) < 48.0:
             continue
         dir_sign = 1.0 if yaw > 0 else -1.0
-        H, W = mask.shape[:2]
+        H, W = rgb.shape[:2]
 
         c_all = V0 @ R.T
         u_all = s * c_all[:, 0] + t[0]
@@ -120,144 +200,124 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, sil_masks, ancho
         v_nas = float(v_all[anchors["nasion"]])
         v_tip = float(v_all[anchors["pronasale"]])
         v_sub = float(v_all[anchors["subnasale"]])
-        if v_tip <= v_nas + 5.0:
+        h_nose = v_tip - v_nas
+        if h_nose < 14.0:
             continue
-        # Burun kökünün hemen altından (%16) burun ucuna kadar 22 yoğun tarama çizgisi
-        # (kaş/göz çukuru basamağı ve alt burun deliği büzülmesinden uzak durur)
-        v_top = v_nas + 0.16 * (v_tip - v_nas)
-        v_bot = v_tip + 0.04 * max(v_sub - v_tip, 0.01 * s)
-        v_rows = np.linspace(v_top, v_bot, 22)
 
+        # Alın/glabella (%32 üst) -> burun kökü -> sırt -> uç -> üst dudak (subnasale altı)
+        v_start = v_nas - 0.32 * h_nose
+        v_end = v_sub + 0.16 * h_nose
+        M = 60
+        v_rows = np.linspace(v_start, v_end, M)
+
+        va0, va1 = v_all[edges[:, 0]], v_all[edges[:, 1]]
+        ua0, ua1 = u_all[edges[:, 0]], u_all[edges[:, 1]]
         vn0, vn1 = v_all[E_nose[:, 0]], v_all[E_nose[:, 1]]
         un0, un1 = u_all[E_nose[:, 0]], u_all[E_nose[:, 1]]
         vo0, vo1 = v_all[E_other[:, 0]], v_all[E_other[:, 1]]
         uo0, uo1 = u_all[E_other[:, 0]], u_all[E_other[:, 1]]
 
-        cor_in = max(6.0, 0.008 * s)
-        cor_out = max(10.0, 0.010 * s)
-        cheek_margin = max(3.5, 0.0030 * s)
+        half_w = int(np.clip(round(0.014 * s), 14, 42))
+        K = 2 * half_w + 1
+        offs = np.arange(-half_w, half_w + 1, dtype=np.float64)
 
-        raw_rows = []
-        for vj in v_rows:
+        lab_img = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+        lab_grid = np.zeros((M, K, 3), dtype=np.float32)
+        u_mesh = np.full(M, np.nan, dtype=np.float64)
+        u_nose_arr = np.full(M, np.nan, dtype=np.float64)
+        u_oth_arr = np.full(M, np.nan, dtype=np.float64)
+        valid_row = np.zeros(M, dtype=bool)
+
+        for j, vj in enumerate(v_rows):
             vi = int(round(vj))
             if vi < 2 or vi >= H - 2:
                 continue
-            # Tarama çizgisini (vj) tam kesen burun kenarları
-            cross_n = ((vn0 <= vj) & (vn1 >= vj)) | ((vn1 <= vj) & (vn0 >= vj))
-            en_idx = np.flatnonzero(cross_n)
-            if len(en_idx) < 2:
+            um = _scanline_extremum(ua0, ua1, va0, va1, vj, dir_sign)
+            if um is None:
                 continue
-            dvn = vn1[en_idx] - vn0[en_idx]
-            al_n = np.where(np.abs(dvn) > 1e-6, (vj - vn0[en_idx]) / np.where(np.abs(dvn) > 1e-6, dvn, 1.0), 0.5)
-            al_n = np.clip(al_n, 0.0, 1.0)
-            u_cross_n = (1.0 - al_n) * un0[en_idx] + al_n * un1[en_idx]
-            u_init = float(u_cross_n[np.argmax(dir_sign * u_cross_n)])
-
-            # Aynı tarama çizgisindeki burun-dışı yüz kenarları (karşı yanak/kaş çıkıntısı)
-            cross_o = ((vo0 <= vj) & (vo1 >= vj)) | ((vo1 <= vj) & (vo0 >= vj))
-            eo_idx = np.flatnonzero(cross_o)
-            if len(eo_idx):
-                dvo = vo1[eo_idx] - vo0[eo_idx]
-                al_o = np.where(np.abs(dvo) > 1e-6, (vj - vo0[eo_idx]) / np.where(np.abs(dvo) > 1e-6, dvo, 1.0), 0.5)
-                al_o = np.clip(al_o, 0.0, 1.0)
-                u_cross_o = (1.0 - al_o) * uo0[eo_idx] + al_o * uo1[eo_idx]
-                u_oth_max = float((dir_sign * u_cross_o).max())
-            else:
-                u_oth_max = -1e9
-
-            # Başlangıç burun profili karşı yanağın çok arkasındaysa bu satır gerçek silüet değildir
-            if dir_sign * u_init < u_oth_max - max(5.0, 0.0045 * s):
-                continue
-
-            n_steps = int(round(cor_in + cor_out)) + 1
-            us = u_init + dir_sign * np.linspace(-cor_in, cor_out, n_steps)
+            un = _scanline_extremum(un0, un1, vn0, vn1, vj, dir_sign)
+            uo = _scanline_extremum(uo0, uo1, vo0, vo1, vj, dir_sign)
+            u_mesh[j] = um
+            if un is not None:
+                u_nose_arr[j] = un
+            if uo is not None:
+                u_oth_arr[j] = uo
+            us = um + dir_sign * offs
             ui = np.rint(us).astype(np.int32)
-            valid = (ui >= 2) & (ui < W - 2)
-            if valid.sum() < 8:
+            if ui.min() < 2 or ui.max() >= W - 2:
                 continue
-            u_valid = us[valid]
-            ui_valid = ui[valid]
-            vals = mask[vi, ui_valid] > 0
-            # İç taraf kesin ön-plan, dış taraf kesin arka-plan olmalı (temiz burun-hava sınırı)
-            if not vals[:3].all() or vals[-2:].any():
-                continue
-            fg_pos = np.flatnonzero(vals)
-            if len(fg_pos) == 0:
-                continue
-            u_tgt = float(u_valid[fg_pos[-1]])
+            lab_grid[j] = lab_img[vi - 1 : vi + 2, ui].mean(axis=0)
+            valid_row[j] = True
 
-            # Tam çözünürlüklü RGB dıştan-içe kenar iyileştirmesi:
-            # 256px GrabCut'ın traşladığı 2-4 mm kemeri geri kazanır; burun sırtı parlamasından etkilenmez.
-            if rgb is not None and rgb.shape[:2] == (H, W):
-                strip = rgb[vi - 1 : vi + 2, ui_valid].mean(axis=0).astype(np.float32)  # (L, 3)
-                skin_ref = np.median(strip[:4], axis=0)
-                bg_ref = np.median(strip[-4:], axis=0)
-                contrast = float(np.linalg.norm(skin_ref - bg_ref))
-                if contrast >= 22.0:
-                    d_bg = np.linalg.norm(strip - bg_ref[None, :], axis=1)
-                    d_skin = np.linalg.norm(strip - skin_ref[None, :], axis=1)
-                    bg_noise = float(np.median(d_bg[-5:]))
-                    bg_thresh = max(16.0, 3.0 * bg_noise, 0.48 * contrast)
-                    # Dıştan (arka plandan) içe doğru yürüyerek %50 gerçek ten/burun sınırını bul
-                    is_not_bg = (d_bg > bg_thresh) & ((d_skin < d_bg) | (d_bg > 0.58 * contrast))
-                    if is_not_bg[:2].all() and not is_not_bg[-2:].any():
-                        fg_rgb = np.flatnonzero(is_not_bg)
-                        if len(fg_rgb):
-                            u_rgb = float(u_valid[fg_rgb[-1]])
-                            # GrabCut'tan makul aralıktaysa (<= 7 mm fark) keskin RGB sınırını kullan
-                            if abs(u_rgb - u_tgt) <= max(7.0, 0.007 * s):
-                                u_tgt = u_rgb
+        # Temiz burun silüeti satırları: burun profili karşı yanağın/kaşın belirgin önünde
+        cheek_margin = max(2.2, 0.0018 * s)
+        is_nose_row = (
+            valid_row
+            & (v_rows >= v_nas + 0.05 * h_nose)
+            & (v_rows <= v_sub - 0.05 * max(v_sub - v_tip, 4.0))
+            & np.isfinite(u_nose_arr)
+            & (~np.isfinite(u_oth_arr) | (dir_sign * (u_nose_arr - u_oth_arr) >= cheek_margin))
+        )
+        if is_nose_row.sum() < 12:
+            continue
 
-            # Silüet sınırı gerçekten karşı yanak/kaş çıkıntısının belirgin biçimde önünde olmalı
-            if dir_sign * u_tgt <= u_oth_max + cheek_margin:
-                continue
-            if abs(u_tgt - u_init) <= cor_out:
-                # Optimizasyon sırasında köşeler az oynasa da kesişimi kaçırmamak için ±1.5 px komşu kenarları ekle
-                near_n = (np.minimum(vn0, vn1) <= vj + 1.5) & (np.maximum(vn0, vn1) >= vj - 1.5)
-                e_sub = E_nose[np.flatnonzero(near_n)]
-                t_norm = float(np.clip((vj - v_nas) / max(v_tip - v_nas, 1e-6), 0.0, 1.2))
-                raw_rows.append((e_sub[:, 0], e_sub[:, 1], float(vj), u_init, u_tgt, t_norm))
+        # Sağlam ten rengi (tüm burun içi medyanı) ve satır bazlı dış arka plan rengi
+        skin_samples = lab_grid[is_nose_row, :5].reshape(-1, 3)
+        skin_lab = np.median(skin_samples, axis=0).astype(np.float32)
+        bg_lab = np.median(lab_grid[:, -5:], axis=1).astype(np.float32)
 
-        if len(raw_rows) >= 8:
-            t_arr = np.array([r[5] for r in raw_rows], dtype=np.float64)
-            # Profil kemerini güvenilir ölçebilmek için hem üst köprü hem burun ucu görünmeli
-            if float(t_arr.max() - t_arr.min()) < 0.45:
-                continue
-            u_inits = np.array([r[3] for r in raw_rows], dtype=np.float64)
-            u_tgts = np.array([r[4] for r in raw_rows], dtype=np.float64)
-            # 1) 3 noktalı medyan ile tek satırlık kenar sıçramalarını temizle
-            u_med = u_tgts.copy()
-            for i in range(1, len(u_tgts) - 1):
-                u_med[i] = float(np.median(u_tgts[i - 1 : i + 2]))
+        offset_px, row_grad, row_contrast = _viterbi_profile_contour(
+            lab_grid, valid_row, skin_lab, bg_lab, half_w
+        )
 
-            # 2) KİRİŞ DÜZELTMESİ (chord-detrending):
-            # Kamera kayması, açı/perspektif sapması veya maskenin birkaç piksel genişlemesi
-            # tüm profili doğrusal kaydırır; başlangıç-bitiş kirişinden sapmayı (gerçek eğrilik)
-            # ölçmek sahte kemer oluşumunu tamamen engeller!
-            t0, t1 = float(t_arr[0]), float(t_arr[-1])
-            frac = (t_arr - t0) / max(t1 - t0, 1e-6)
-            chord_photo = (1.0 - frac) * u_med[0] + frac * u_med[-1]
-            chord_mesh = (1.0 - frac) * u_inits[0] + frac * u_inits[-1]
-            arch_photo = dir_sign * (u_med - chord_photo)
-            arch_mesh = dir_sign * (u_inits - chord_mesh)
-            delta_arch = arch_photo - arch_mesh
+        # Kontur kalite kontrolü: burun boyunca gerçekten keskin ten-arka plan sınırı olmalı
+        nose_grads = row_grad[is_nose_row]
+        nose_offs = offset_px[is_nose_row]
+        if float(np.median(nose_grads)) < 12.0:
+            continue
+        if float(np.mean(np.abs(nose_offs) >= half_w - 2.5)) > 0.25:
+            continue
 
-            # 3) Pürüzsüz 3. derece anatomik eğriye oturt; gürültülü kenar (RMS > 2.4 px) varsa atla
-            deg = min(3, len(t_arr) - 1)
-            poly = np.poly1d(np.polyfit(t_arr, delta_arch, deg))
-            du_smooth = poly(t_arr)
-            fit_rms = float(np.sqrt(np.mean((delta_arch - du_smooth) ** 2)))
-            if fit_rms > max(2.4, 0.0022 * s):
-                continue
+        # ALIN (nasion üstü) ve ÜST DUDAK (subnasale altı) çapa noktalarına rijit hizalama:
+        # Kamera kaymasını (tx) ve küçük açı/perspektif eğimini tamamen sıfırlar;
+        # burun kökü derinliği, kemer/kavis ve uç çıkıklığı %100 korunur!
+        good_edge = valid_row & (row_contrast >= 16.0) & (row_grad >= 8.0) & (np.abs(offset_px) < half_w - 2.5)
+        upper_anc = good_edge & (v_rows <= v_nas - 0.05 * h_nose)
+        lower_anc = good_edge & (v_rows >= v_sub + 0.02 * h_nose)
 
-            # Kiriş düzeltmesi uçları zaten 0'a çeker; yalnızca hafif uç yumuşatması uygula
-            end_taper = np.sin(np.pi * np.clip(frac, 0.0, 1.0)) ** 0.30
-            max_arch = max(5.0, 0.0045 * s)
-            du_clean = np.clip(du_smooth * end_taper, -max_arch, max_arch)
-            sil_cams.add(k)
-            u_cleans = u_inits + dir_sign * du_clean
-            for (ea, eb, vj, _, _, _), u_clean in zip(raw_rows, u_cleans):
-                targets.append((k, ea, eb, vj, dir_sign, float(u_clean)))
+        if upper_anc.sum() >= 3 and lower_anc.sum() >= 3:
+            v_u = float(np.median(v_rows[upper_anc]))
+            o_u = float(np.median(offset_px[upper_anc]))
+            v_l = float(np.median(v_rows[lower_anc]))
+            o_l = float(np.median(offset_px[lower_anc]))
+            slope = (o_l - o_u) / max(v_l - v_u, 1e-6)
+            shift_line = o_u + slope * (v_rows - v_u)
+        elif (upper_anc | lower_anc).sum() >= 3:
+            shift_line = np.full(M, float(np.median(offset_px[upper_anc | lower_anc])), dtype=np.float64)
+        else:
+            # Çapa yoksa burun profilini körlemesine kaydırma
+            continue
+
+        du_raw = offset_px - shift_line
+        # Hafif Gauss pürüzsüzleştirme (1.1 satır ≈ 1.5 mm): gerçek kemer/kavisi korur, piksel gürültüsünü temizler
+        du_smooth = gaussian_filter1d(du_raw, sigma=1.1, mode="nearest")
+        max_du = max(8.0, 0.0085 * s)
+        du_clean = np.clip(du_smooth, -max_du, max_du)
+
+        # Yalnız güvenilir burun profili satırlarını hedef olarak ekle
+        use_rows = np.flatnonzero(is_nose_row & (row_contrast >= 16.0) & (row_grad >= 8.0))
+        if len(use_rows) < 10:
+            continue
+
+        sil_cams.add(k)
+        for j in use_rows:
+            vj = float(v_rows[j])
+            u_tgt = float(u_nose_arr[j] + dir_sign * du_clean[j])
+            near_n = (np.minimum(vn0, vn1) <= vj + 1.8) & (np.maximum(vn0, vn1) >= vj - 1.8)
+            e_sub = E_nose[np.flatnonzero(near_n)]
+            if len(e_sub) >= 2:
+                targets.append((k, e_sub[:, 0], e_sub[:, 1], vj, dir_sign, u_tgt))
+
     return targets, sil_cams
 
 
@@ -266,7 +326,7 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
     """FitResult'taki verts'ün burnunu ince ayarlar (kameralar sabit). Yeni FitResult döndürür.
 
     obs: {view: dict(lm2d (478,2), ...)}  (fit_observations'a verilenle aynı)
-    sil_masks: opsiyonel {view: uint8 (H,W)} ön-plan maskeleri (yan burun profil silüeti için)
+    sil_masks: geriye uyumluluk için tutulur; 1:1 Viterbi profil doğrudan tam çözünürlüklü images'dan çıkarılır.
     """
     dev = fitter.dev
     anchors = _load_anchors()
@@ -286,8 +346,6 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
     m_t = torch.as_tensor(m, device=dev)[:, None]
     D = torch.zeros(len(idx), 3, device=dev, requires_grad=True)   # mm
     views = [c["view"] for c in result.cams]
-    # Yoğun 52 noktalı burun eşlemesi hazırsa ve gözlemlerde tüm noktalar doluysa onu kullan;
-    # sentetik testlerde yalnız 105 nokta doluysa resmi emb'ye zarifçe geri dön.
     emb = fitter.emb
     dense = getattr(fitter, "nose_emb", None)
     if dense is not None and all(
@@ -302,38 +360,23 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
                              dtype=torch.float32, device=dev)
     LV0 = torch.sparse.mm(Lt, V)[ring_t].detach()
 
-    # Başlangıç burun izdüşüm hatası çok yüksek olan (bozuk hizalanmış 90° vb.) görünümleri silüetten hariç tut
+    # Başlangıç burun izdüşüm hatası: kamerası bozuk hizalanmış ek açıları koruma altına al
     with torch.no_grad():
         P0_chk = emb.points(V)
         c0_chk = torch.einsum("kij,pj->kpi", Rs, P0_chk)
         uv0_chk = torch.stack([s[:, None] * c0_chk[..., 0] + t[:, 0:1], -s[:, None] * c0_chk[..., 1] + t[:, 1:2]], -1)
         init_nose_err = (uv0_chk - target).norm(dim=-1)[:, nose].mean(dim=1).cpu().numpy()
 
-    # Profil derinliğini (kemer, çıkıklık, uç açısı) asıl gören yan görünümlere 2x ağırlık ver;
-    # kamerası bozuk hizalanmış bir ek açı varsa ağırlığını otomatik düşür.
     yaws_abs = [abs(yaw_deg(c["R"])) for c in result.cams]
-    view_w_np = np.array(
-        [
-            (0.25 if init_nose_err[k] > 8.5 else (2.0 if y >= 20.0 else 1.0))
-            for k, y in enumerate(yaws_abs)
-        ],
-        dtype=np.float32,
-    )
-    view_w = torch.as_tensor(view_w_np, device=dev)[:, None]
 
-    # İsteğe bağlı yan profil silüet hedefleri (kiriş düzeltmeli gerçek kemer eğriliği)
+    # Tam çözünürlüklü yan fotoğraflardan 1:1 Viterbi profil konturu çıkar
     sil_cam_t = sil_dir_t = sil_tgt_t = sil_vj_t = sil_ea_t = sil_eb_t = sil_pad_t = None
     sil_cams = set()
     n_sil_pts = 0
-    if sil_masks and lam_sil > 0:
-        src_imgs = images if images is not None else getattr(result, "images", None)
-        good_sil_masks = {
-            c["view"]: sil_masks[c["view"]]
-            for k, c in enumerate(result.cams)
-            if c["view"] in sil_masks and init_nose_err[k] <= 6.5
-        }
+    src_imgs = images if images is not None else getattr(result, "images", None)
+    if src_imgs and lam_sil > 0:
         raw_sil, sil_cams = _extract_nose_silhouette_targets(
-            V0, fitter.flame.faces, idx, result.cams, good_sil_masks, anchors, images=src_imgs
+            V0, fitter.flame.faces, idx, result.cams, src_imgs, anchors, max_err_by_cam=init_nose_err
         )
         n_sil_pts = len(raw_sil)
         if n_sil_pts:
@@ -353,17 +396,27 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
             sil_eb_t = torch.as_tensor(sil_eb_np, device=dev)
             sil_pad_t = torch.as_tensor(sil_pad_np, device=dev)
 
-    # Temiz optik profil silüeti yakalandığında yan görünümlerde MediaPipe'ın kemeri düzleştiren
-    # sırt noktalarının ağırlığını orta düzeyde azalt; abartıyı önlemek için tamamen kapatma.
-    is_bridge = torch.as_tensor([int(m_id) in DORSAL_BRIDGE_MP for m_id in emb.mp_idx], device=dev)
+    # 1:1 optik profil konturu varsa yan görünümlerdeki MediaPipe sırt/uç noktaları silüetle savaşmasın;
+    # yoksa (yalnız ön + 45°) konservatif pürüzsüzleştirmeyle S-eğrisi/bozulma yapmasın.
+    eff_lam_l = lam_l if n_sil_pts >= 10 else max(lam_l, 0.55)
+    eff_lam_d = lam_d if n_sil_pts >= 10 else max(lam_d, 0.012)
+    view_w_np = np.array(
+        [
+            (0.20 if init_nose_err[k] > 8.5 else (1.5 if y >= 20.0 else 1.2))
+            for k, y in enumerate(yaws_abs)
+        ],
+        dtype=np.float32,
+    )
+    view_w = torch.as_tensor(view_w_np, device=dev)[:, None]
+
+    is_profile_lm = torch.as_tensor([int(m_id) in DORSAL_PROFILE_MP for m_id in emb.mp_idx], device=dev)
     lm_w = torch.ones((len(views), len(emb.mp_idx)), dtype=torch.float32, device=dev)
-    if n_sil_pts >= 8:
+    if n_sil_pts >= 10:
         for k, y_abs in enumerate(yaws_abs):
             if y_abs >= 20.0:
-                lm_w[k, is_bridge] = 0.30
+                lm_w[k, is_profile_lm] = 0.08
 
-    # Tek yan profilden çekilen silüetin yalnız bir yanak tarafını çekip burnu asimetrik
-    # yapmaması için (D_y, D_z) üzerinde hafif simetri düzenleyicisi (D_x serbest kalır).
+    # Tek yan profilden çekilen konturun burnu asimetrik yapmaması için (D_y, D_z) simetrisi (D_x serbest)
     Vn0 = V0[idx]
     x_mid = float(np.median(Vn0[:, 0]))
     Vm0 = Vn0.copy()
@@ -374,11 +427,11 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
     sym_b_t = torch.as_tensor(sym_nn[sym_ok], dtype=torch.int64, device=dev)
 
     def smooth_offset(Dv):
-        """Ofseti ağ üzerinde 4 tur Laplacian difüzyondan geçir: dalga, basamak veya çentik oluşmaz."""
+        """Ofseti ağ üzerinde 3 tur Laplacian difüzyondan geçir: pürüzsüz, dalgasız, doğal profil."""
         full = torch.zeros_like(V)
         full = full.index_add(0, idx_t, m_t * Dv)
-        for _ in range(4):
-            full = full - 0.45 * torch.sparse.mm(Lt, full)
+        for _ in range(3):
+            full = full - 0.42 * torch.sparse.mm(Lt, full)
         return m_t * full[idx_t]
 
     def build(Dv):
@@ -397,10 +450,10 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
         err = (((torch.stack([u, v], -1) - target) / PX_SCALE) ** 2).sum(-1)
         data = (w * err).sum() / w.sum().clamp_min(1e-6)
         lap = ((torch.sparse.mm(Lt, Vn)[ring_t] - LV0) * 1e3).pow(2).sum(-1).mean()
-        reg = D_eff.pow(2).sum(-1).mean() + 0.05 * D.pow(2).sum(-1).mean()
-        loss = data + lam_l * lap + lam_d * reg
+        reg = D_eff.pow(2).sum(-1).mean() + 0.03 * D.pow(2).sum(-1).mean()
+        loss = data + eff_lam_l * lap + eff_lam_d * reg
         if n_sil_pts:
-            # Genişlik (X) ön/52 noktayla korunur; yan silüet profil derinliğini (Y, Z) çeker.
+            # Genişlik (X) ön görünümle korunur; 1:1 yan profil derinlik ve eğimi (Y, Z) tam kopyalar.
             Vn_sil = torch.cat([Vn[:, :1].detach(), Vn[:, 1:]], dim=1)
             c_all = torch.einsum("kij,vj->kvi", Rs, Vn_sil)
             u_all = s[:, None] * c_all[..., 0] + t[:, 0:1]
@@ -410,7 +463,6 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
             va = v_all[sil_cam_t[:, None], sil_ea_t]
             vb = v_all[sil_cam_t[:, None], sil_eb_t]
             vj = sil_vj_t[:, None]
-            # Sadece tarama çizgisini gerçekten kesen kenarları aday yap (sıfır eğim sapması)
             straddle = ((va <= vj) & (vb >= vj)) | ((vb <= vj) & (va >= vj))
             dv = vb - va
             safe_dv = torch.where(dv.abs() > 1e-4, dv, torch.ones_like(dv))
@@ -425,10 +477,10 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
             loss = loss + lam_sil * sil_err
             if len(sym_a_t):
                 sym_err = (D_eff[sym_a_t, 1:] - D_eff[sym_b_t, 1:]).pow(2).sum(-1).mean()
-                loss = loss + 0.25 * sym_err
+                loss = loss + 0.35 * sym_err
         return loss, data
 
-    opt = torch.optim.Adam([D], lr=0.25)
+    opt = torch.optim.Adam([D], lr=0.28)
     for _ in range(steps):
         opt.zero_grad()
         l, _ = loss_fn()

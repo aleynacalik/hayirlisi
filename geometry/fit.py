@@ -194,6 +194,69 @@ class Fitter:
             beta=beta.detach().cpu().numpy()[0], psi=psi.detach().cpu().numpy()[0],
             reproj_px=rep, seconds=time.time() - t0, scale_k=scale_k)
 
+    def fit_camera_for_view(self, verts, view, det, steps=180):
+        """Sabit 3D kafa (verts) için ek yan profil kamerasını (R, s, t) oturtur; beta/psi bozulmaz."""
+        dev = self.dev
+        V = torch.as_tensor(verts, dtype=torch.float32, device=dev)
+        with torch.no_grad():
+            P = self.emb.points(V)
+            n = self.emb.normals(V)
+            P_np = P.cpu().numpy().astype(np.float64)
+
+        t2d, t3d = self._obs(det)
+        R0, s0, t0_xy = self._init_cam(P_np, t3d)
+        target = torch.as_tensor(t2d, dtype=torch.float32, device=dev)
+        rvec = torch.tensor(Rotation.from_matrix(R0).as_rotvec(), dtype=torch.float32, device=dev, requires_grad=True)
+        logs = torch.tensor(float(np.log(max(s0, 1e-3))), dtype=torch.float32, device=dev, requires_grad=True)
+        trans = torch.tensor(t0_xy, dtype=torch.float32, device=dev, requires_grad=True)
+        nose_w = torch.where(self.emb.nose, NOSE_W, 1.0).to(dev)
+        px_scale = 10.0
+
+        def rot_single(rv):
+            th = rv.norm().clamp_min(1e-8)
+            k = rv / th
+            K = torch.zeros(3, 3, device=dev)
+            K[0, 1], K[0, 2] = -k[2], k[1]
+            K[1, 0], K[1, 2] = k[2], -k[0]
+            K[2, 0], K[2, 1] = -k[1], k[0]
+            I = torch.eye(3, device=dev)
+            return I + torch.sin(th) * K + (1.0 - torch.cos(th)) * (K @ K)
+
+        opt = torch.optim.Adam([
+            dict(params=[rvec], lr=0.01),
+            dict(params=[logs], lr=0.01),
+            dict(params=[trans], lr=1.0),
+        ])
+        for _ in range(steps):
+            opt.zero_grad()
+            R = rot_single(rvec)
+            s = logs.exp()
+            c = P @ R.T
+            uv = torch.stack([s * c[:, 0] + trans[0], -s * c[:, 1] + trans[1]], -1)
+            nz = (n @ R.T)[:, 2]
+            vis = (0.2 + nz).clamp(0.0, 1.0).detach()
+            w = vis * nose_w
+            err = ((uv - target) / px_scale).pow(2).sum(-1)
+            loss = (w * err).sum() / w.sum().clamp_min(1e-6)
+            loss.backward()
+            opt.step()
+
+        with torch.no_grad():
+            R = rot_single(rvec)
+            s = logs.exp()
+            c = P @ R.T
+            uv = torch.stack([s * c[:, 0] + trans[0], -s * c[:, 1] + trans[1]], -1)
+            e = (uv - target).norm(dim=-1)
+            rep = {"all": float(e.mean()), "nose": float(e[self.emb.nose].mean())}
+            cam = dict(
+                view=view,
+                R=R.cpu().numpy().astype(np.float64),
+                t=np.array([float(trans[0]), float(trans[1]), 0.0]),
+                s=float(s),
+                img_wh=tuple(det["wh"]),
+            )
+        return cam, rep
+
     def fit(self, images, detector):
         """images: {view: RGB uint8}. Yüz bulunamazsa ValueError (sade Türkçe)."""
         obs = {}
