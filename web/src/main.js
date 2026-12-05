@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { applyDeformations } from './deform.js'
 import { buildToolPanel } from './panel.js'
+import { buildUploadScreen } from './upload.js'
 import regions from '../../contract/nose_regions.json'
 
 // --- Renderer ---
@@ -40,11 +41,8 @@ controls.target.set(0, 0.02, 0)
 controls.update()
 
 // --- Deformasyon durumu ---
-// activeMesh: { geometry, basePositions }
 let activeMesh = null
 let toolValues = Object.fromEntries(Object.keys(regions.tools).map(k => [k, 0]))
-
-// anchors: metre cinsinden (nose_regions.json'daki indekslerden K1 doldurunca güncellenir)
 const anchors = Object.fromEntries(
   Object.entries(regions.anchors).map(([k]) => [k, [0, 0, 0]])
 )
@@ -58,57 +56,74 @@ function applyToMesh() {
   geometry.computeVertexNormals()
 }
 
-// --- Mesh yükleme ---
 function registerMesh(geometry) {
-  // non-indexed geometry'yi indexed'e çevirmeye gerek yok; pozisyonları sakla
-  const posAttr = geometry.attributes.position
-  const basePositions = new Float32Array(posAttr.array)
+  const basePositions = new Float32Array(geometry.attributes.position.array)
   activeMesh = { geometry, basePositions }
+}
+
+// --- GLB yükleme ---
+const loader = new GLTFLoader()
+
+function loadGLB(url) {
+  loader.load(
+    url,
+    (gltf) => {
+      scene.add(gltf.scene)
+      gltf.scene.traverse(obj => {
+        if (obj.isMesh && !activeMesh) {
+          registerMesh(obj.geometry)
+          // anchors'ı sunucudan gelen data.anchors ile güncelleyebiliriz (aşağıda)
+        }
+      })
+    },
+    undefined,
+    (err) => console.error('GLB yüklenemedi:', err)
+  )
 }
 
 function addFallbackSphere() {
   const geo = new THREE.SphereGeometry(0.08, 48, 48)
   const mat = new THREE.MeshStandardMaterial({ color: 0xe8c8a0, roughness: 0.6 })
-  const mesh = new THREE.Mesh(geo, mat)
-  scene.add(mesh)
+  scene.add(new THREE.Mesh(geo, mat))
   registerMesh(geo)
 }
 
-const loader = new GLTFLoader()
-loader.load(
-  '/sample/template.glb',
-  (gltf) => {
-    scene.add(gltf.scene)
-    // GLB içindeki ilk Mesh'i al
-    gltf.scene.traverse(obj => {
-      if (obj.isMesh && !activeMesh) registerMesh(obj.geometry)
-    })
-  },
-  undefined,
-  () => {
-    console.info('template.glb bulunamadı, geçici küre kullanılıyor.')
-    addFallbackSphere()
-  }
-)
-
-// --- Araç paneli ---
-buildToolPanel(
+// --- Araç paneli (canvas arkasında başlar, upload bitince görünür) ---
+const toolPanel = buildToolPanel(
   regions,
-  (name, val) => {
-    toolValues[name] = val
-    applyToMesh()
-  },
+  (name, val) => { toolValues[name] = val; applyToMesh() },
   () => {
     toolValues = Object.fromEntries(Object.keys(regions.tools).map(k => [k, 0]))
     applyToMesh()
   }
 )
+toolPanel.panel.style.display = 'none'
+
+// --- Yükleme ekranı ---
+buildUploadScreen((data) => {
+  // Sunucu cevabından model_url ve anchors'ı al
+  if (data?.anchors) {
+    Object.entries(data.anchors).forEach(([k, v]) => { anchors[k] = v })
+  }
+
+  if (data?.model_url) {
+    loadGLB(data.model_url)
+  } else {
+    // Geliştirme sırasında: template.glb veya küre
+    loader.load(
+      '/sample/template.glb',
+      (gltf) => { scene.add(gltf.scene); gltf.scene.traverse(o => { if (o.isMesh && !activeMesh) registerMesh(o.geometry) }) },
+      undefined,
+      () => addFallbackSphere()
+    )
+  }
+
+  toolPanel.panel.style.display = ''
+})
 
 // --- Canlı saat ---
 const clockEl = document.getElementById('clock')
-function updateClock() {
-  clockEl.textContent = new Date().toLocaleTimeString('tr-TR')
-}
+function updateClock() { clockEl.textContent = new Date().toLocaleTimeString('tr-TR') }
 updateClock()
 setInterval(updateClock, 1000)
 
