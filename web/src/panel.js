@@ -125,6 +125,7 @@ export function buildToolPanel(regions, onChange, onReset, onToolFocus) {
   panel.appendChild(header)
 
   const sliders = {}
+  const displays = {}
 
   const basicSection = document.createElement('div')
   basicSection.className = 'panel-section'
@@ -195,15 +196,17 @@ export function buildToolPanel(regions, onChange, onReset, onToolFocus) {
     row.append(labelRow, slider, valDisplay)
     panel.appendChild(row)
     sliders[name] = slider
+    displays[name] = { el: valDisplay, suffix: unitSuffix }
   }
 
   const resetAll = document.createElement('button')
   resetAll.id = 'panel-reset'
   resetAll.textContent = 'Tümünü Sıfırla'
   resetAll.addEventListener('click', () => {
-    for (const [, sl] of Object.entries(sliders)) {
+    for (const [name, sl] of Object.entries(sliders)) {
       sl.value = 0
-      sl.dispatchEvent(new Event('input'))
+      const d = displays[name]
+      if (d) d.el.textContent = `0.0${d.suffix}`
     }
     onReset?.()
   })
@@ -228,7 +231,8 @@ export function buildToolPanel(regions, onChange, onReset, onToolFocus) {
       const sl = sliders[name]
       if (!sl) return
       sl.value = val
-      sl.dispatchEvent(new Event('input'))
+      const d = displays[name]
+      if (d) d.el.textContent = `${Number(val).toFixed(1)}${d.suffix}`
     },
   }
 }

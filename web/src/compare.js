@@ -27,7 +27,7 @@ const COMPARE_STYLE = `
 #curtain-divider {
   position: absolute; top: 0; bottom: 0; width: 2px;
   background: rgba(255,255,255,.9); transform: translateX(-50%);
-  pointer-events: auto; cursor: ew-resize;
+  pointer-events: auto; cursor: ew-resize; touch-action: none;
   box-shadow: 0 0 0 1px rgba(0,0,0,.08);
 }
 #curtain-handle {
@@ -128,11 +128,15 @@ export class CompareRenderer {
       divider.setPointerCapture(e.pointerId)
       e.preventDefault()
     })
-    divider.addEventListener('pointermove', onMove)
-    divider.addEventListener('pointerup', e => {
+    const stopDrag = e => {
       dragging = false
-      divider.releasePointerCapture(e.pointerId)
-    })
+      if (divider.hasPointerCapture?.(e.pointerId)) {
+        divider.releasePointerCapture(e.pointerId)
+      }
+    }
+    divider.addEventListener('pointermove', onMove)
+    divider.addEventListener('pointerup', stopDrag)
+    divider.addEventListener('pointercancel', stopDrag)
   }
 
   _ensureLeftRenderer() {

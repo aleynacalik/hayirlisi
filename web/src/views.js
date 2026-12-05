@@ -25,6 +25,10 @@ export class CameraAnimator {
     this._targetPos = camera.position.clone()
     this._targetLook = controls.target.clone()
     this._animating = false
+    // Kullanıcı kamerayı tutunca animasyonu durdur, kullanıcıyla çekişme
+    this.controls.addEventListener('start', () => {
+      this._animating = false
+    })
   }
 
   /** view: VIEW_DEFS anahtarı; faceCenter: THREE.Vector3 (metre) */
