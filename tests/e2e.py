@@ -45,6 +45,7 @@ import cv2
 import numpy as np
 from dataclasses import dataclass, field
 import importlib
+import inspect
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))                    # texture.* ve geometry.* için
@@ -417,6 +418,10 @@ def validate_fit(fit, n_expected: int | None = None) -> list[str]:
             h, w = np.asarray(images[view]).shape[:2]
             if (w, h) != tuple(wh):
                 errs.append(f"{view}: img_wh {tuple(wh)} ama görüntü {(w, h)}")
+        if (t.shape == (3,) and isinstance(wh, (list, tuple)) and len(wh) == 2 and np.isfinite(t).all()
+                and not (0.1 * wh[0] <= t[0] <= 0.9 * wh[0] and 0.1 * wh[1] <= t[1] <= 0.9 * wh[1])):
+            errs.append(f"{view}: t=({t[0]:.4g}, {t[1]:.4g}) görüntünün {tuple(wh)} ortasında değil; t PİKSEL olmalı "
+                        "(modelin orijininin görüntüdeki konumu), metre değil")
     for view in PIPE_VIEWS:
         if view not in seen:
             errs.append(f"zorunlu görünüm yok: {view}")
@@ -430,16 +435,16 @@ def validate_fit(fit, n_expected: int | None = None) -> list[str]:
 
 
 def cam_to_texture_args(cam: dict) -> dict:
-    """PLAN kamerası (R, t(3), s, img_wh) -> K2'nin project_texture argümanları (rotation, scale, offset(2)).
+    """K1'in kamerası (geometry/fit.py başlığı) -> K2'nin project_texture argümanları.
 
-    VARSAYIM (K1 ve K2 doğrulamalı): zayıf perspektif; piksel x = s·(R·v+t)ₓ + w/2, piksel y = −s·(R·v+t)ᵧ + h/2;
-    t metre; asal nokta görüntü merkezi. K2'nin ifadesi: piksel = (R·v)ₓᵧ·[s, −s] + offset, yani
-    offset = [w/2 + s·tₓ, h/2 − s·tᵧ]. t_z zayıf perspektifte kullanılmaz.
+    K1:  c = R @ X;  u = s·c[0] + t[0];  v = −s·c[1] + t[1]   (t = PİKSEL, t[2] = 0, kullanılmaz)
+    K2:  piksel = (X @ rotation.T)[:, :2] · [scale, −scale] + offset
+    Yani rotation = R, scale = s, offset = [t[0], t[1]]. İki taraf zaten aynı: dönüşüm yalnız ad değiştirir.
+    (İlk sürümde t'yi metre sanmıştım; K1'in kodu okununca düzeltildi. validate_fit artık bunu yakalar.)
     """
-    w, h = cam["img_wh"]
-    t, s = np.asarray(cam["t"], dtype=float), float(cam["s"])
-    return {"rotation": np.asarray(cam["R"], dtype=np.float32), "scale": s,
-            "offset": np.array([w / 2 + s * t[0], h / 2 - s * t[1]], dtype=np.float32)}
+    t = np.asarray(cam["t"], dtype=float)
+    return {"rotation": np.asarray(cam["R"], dtype=np.float32), "scale": float(cam["s"]),
+            "offset": np.array([t[0], t[1]], dtype=np.float32)}
 
 
 def fake_flame_template(n: int = 5023, seed: int = 0):
@@ -504,7 +509,7 @@ def synthetic_fit(U: np.ndarray, images: dict) -> FitResult:
         a = np.radians(deg)
         R = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
         h, w = images[view].shape[:2]
-        cams.append({"view": view, "R": R, "t": np.array([0.0, 0.0, -0.5]), "s": 0.7 * h / size, "img_wh": (w, h)})
+        cams.append({"view": view, "R": R, "t": np.array([w / 2, h / 2, 0.0]), "s": 0.7 * h / size, "img_wh": (w, h)})
     return FitResult(verts=U.copy(), cams=cams, images=images)
 
 
@@ -569,7 +574,12 @@ def run_pipeline(r: "Runner", a) -> None:
         if a.fit:
             mod, _, fn = a.fit.partition(":")
             images = load_photos(a.photos) if a.photos else synth_images()
-            fit = getattr(importlib.import_module(mod), fn)(images)
+            func = getattr(importlib.import_module(mod), fn)
+            if "detector" in inspect.signature(func).parameters:      # K1: fit(images, detector)
+                from geometry.landmarks import Detector
+                fit = func(images, Detector())
+            else:
+                fit = func(images)
             if not hasattr(fit, "images") or not getattr(fit, "images"):
                 fit.images = images
         else:
