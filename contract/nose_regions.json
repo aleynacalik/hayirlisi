@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "_note": "idx ve w dizileri K1 tarafindan FLAME sablonu uzerinde hesaplanacak. Su an yer tutucu.",
+  "anchors": {
+    "nasion":     3543,
+    "rhinion":    3503,
+    "pronasale":  3526,
+    "subnasale":  3506,
+    "alar_l":     3514,
+    "alar_r":     3512
+  },
+  "tools": {
+    "dorsum": {
+      "label": "Burun sirти kemeri",
+      "type": "translate",
+      "axis": [0, 0, 1],
+      "unit": "mm",
+      "min": -4,
+      "max": 2,
+      "view": "right90",
+      "idx": [],
+      "w": []
+    },
+    "tip_projection": {
+      "label": "Burun ucu cikikligı",
+      "type": "translate",
+      "axis": [0, 0, 1],
+      "unit": "mm",
+      "min": -4,
+      "max": 4,
+      "view": "right90",
+      "idx": [],
+      "w": []
+    },
+    "tip_rotation": {
+      "label": "Burun ucu kalkikligı",
+      "type": "rotate",
+      "axis": [1, 0, 0],
+      "pivot": "subnasale",
+      "unit": "deg",
+      "min": -15,
+      "max": 15,
+      "view": "right90",
+      "idx": [],
+      "w": []
+    },
+    "tip_width": {
+      "label": "Burun ucu genisligi",
+      "type": "width",
+      "axis": [1, 0, 0],
+      "unit": "mm",
+      "min": -3,
+      "max": 1,
+      "view": "front",
+      "idx": [],
+      "w": []
+    },
+    "alar_base": {
+      "label": "Kanat tabani genisligi",
+      "type": "width",
+      "axis": [1, 0, 0],
+      "unit": "mm",
+      "min": -4,
+      "max": 2,
+      "view": "front",
+      "idx": [],
+      "w": []
+    },
+    "dorsum_width": {
+      "label": "Burun sirti genisligi",
+      "type": "width",
+      "axis": [1, 0, 0],
+      "unit": "mm",
+      "min": -2,
+      "max": 2,
+      "view": "front",
+      "idx": [],
+      "w": []
+    }
+  }
+}
