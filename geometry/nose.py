@@ -22,7 +22,7 @@ from .landmarks import yaw_deg
 REPO = Path(__file__).resolve().parents[1]
 NOSE_JSON = REPO / "contract" / "nose_regions.json"
 
-LAMBDA_L = 0.36
+LAMBDA_L = 0.46
 LAMBDA_D = 0.010
 LAMBDA_SIL = 1.35
 PX_SCALE = 10.0
@@ -299,8 +299,8 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
             continue
 
         du_raw = offset_px - shift_line
-        # Telefon kamerasının burun ucundaki perspektif büyütmesini ve aşırı çekmeyi dengele (şekil aynı, abartısız)
-        du_smooth = gaussian_filter1d(du_raw, sigma=1.4, mode="nearest") * 0.62
+        # Telefon kamerasının burun ucundaki perspektif büyütmesini ve keskin kırılmaları yumuşakça dengele
+        du_smooth = gaussian_filter1d(du_raw, sigma=2.2, mode="nearest") * 0.66
         max_du = max(5.0, 0.0050 * s)
         du_clean = np.clip(du_smooth, -max_du, max_du)
 
@@ -427,11 +427,11 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
     sym_b_t = torch.as_tensor(sym_nn[sym_ok], dtype=torch.int64, device=dev)
 
     def smooth_offset(Dv):
-        """Ofseti ağ üzerinde 3 tur Laplacian difüzyondan geçir: pürüzsüz, dalgasız, doğal profil."""
+        """Ofseti ağ üzerinde 5 tur Laplacian difüzyondan geçir: boyutu koruyup keskin hatları organik yumuşatır."""
         full = torch.zeros_like(V)
         full = full.index_add(0, idx_t, m_t * Dv)
-        for _ in range(3):
-            full = full - 0.42 * torch.sparse.mm(Lt, full)
+        for _ in range(5):
+            full = full - 0.45 * torch.sparse.mm(Lt, full)
         return m_t * full[idx_t]
 
     def build(Dv):
