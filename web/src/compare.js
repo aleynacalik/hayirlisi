@@ -21,8 +21,13 @@ const DIVIDER_STYLE = `
   padding: 3px 10px; border-radius: 5px; display: none; z-index: 60;
   font-family: system-ui;
 }
-#compare-label-l { left: 240px; }
-#compare-label-r { right: 20px; }
+#compare-label-l { left: 50%; transform: translateX(-100%) translateX(-16px); }
+#compare-label-r { left: 50%; transform: translateX(16px); }
+#split-line {
+  position: fixed; top: 0; bottom: 0; left: 50%; width: 2px;
+  background: rgba(255,255,255,.4); pointer-events: none;
+  display: none; z-index: 55;
+}
 `
 
 export class CompareRenderer {
@@ -45,6 +50,10 @@ export class CompareRenderer {
     this._divider = document.createElement('div')
     this._divider.id = 'divider-line'
     document.body.appendChild(this._divider)
+
+    this._splitLine = document.createElement('div')
+    this._splitLine.id = 'split-line'
+    document.body.appendChild(this._splitLine)
 
     this._labelL = document.createElement('div')
     this._labelL.id = 'compare-label-l'
@@ -72,11 +81,13 @@ export class CompareRenderer {
 
   setMode(mode) {
     this.mode = mode
-    const showDivider = mode === 'curtain'
-    const showLabels  = mode !== 'off'
-    this._divider.style.display = showDivider ? 'block' : 'none'
-    this._labelL.style.display  = showLabels  ? 'block' : 'none'
-    this._labelR.style.display  = showLabels  ? 'block' : 'none'
+    const showDivider  = mode === 'curtain'
+    const showSplitLine = mode === 'split'
+    const showLabels   = mode !== 'off'
+    this._divider.style.display   = showDivider   ? 'block' : 'none'
+    this._splitLine.style.display = showSplitLine ? 'block' : 'none'
+    this._labelL.style.display    = showLabels    ? 'block' : 'none'
+    this._labelR.style.display    = showLabels    ? 'block' : 'none'
     if (showDivider) this._divider.style.left = `${this.dividerX * 100}%`
   }
 

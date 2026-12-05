@@ -40,6 +40,11 @@ export function buildToolPanel(regions, onChange, onReset, onToolFocus) {
   const panel = document.createElement('div')
   panel.id = 'tool-panel'
 
+  const header = document.createElement('div')
+  header.style.cssText = 'color:#fff;font-weight:700;font-size:.95rem;letter-spacing:.04em;padding-bottom:6px;border-bottom:1px solid #334;'
+  header.textContent = 'Burun Araçları'
+  panel.appendChild(header)
+
   const sliders = {}
 
   for (const [name, tool] of Object.entries(regions.tools)) {

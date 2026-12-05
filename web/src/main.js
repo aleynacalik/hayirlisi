@@ -139,6 +139,13 @@ const ACTION_STYLE = `
 .act-btn:hover  { background: rgba(40,60,120,.9); border-color: #5af; }
 .act-btn.active { background: rgba(30,80,160,.9); border-color: #5af; color: #fff; }
 .act-btn:disabled { opacity: .35; pointer-events: none; }
+#toast {
+  position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%);
+  background: rgba(10,30,60,.92); color: #adf; padding: 8px 20px;
+  border-radius: 20px; font-size: .82rem; font-family: system-ui;
+  pointer-events: none; opacity: 0; transition: opacity .3s; z-index: 80;
+}
+#toast.show { opacity: 1; }
 `
 const actStyle = document.createElement('style')
 actStyle.textContent = ACTION_STYLE
@@ -178,8 +185,23 @@ exportJsonBtn.addEventListener('click', () => {
 const exportGlbBtn = _actBtn('GLB İndir')
 exportGlbBtn.addEventListener('click', () => exportGLB(currentModelUrl))
 
-actionBar.append(compareBtn, undoBtn, exportJsonBtn, exportGlbBtn)
+const newModelBtn = _actBtn('Yeni Model')
+newModelBtn.addEventListener('click', () => location.reload())
+
+actionBar.append(compareBtn, undoBtn, exportJsonBtn, exportGlbBtn, newModelBtn)
 document.body.appendChild(actionBar)
+
+// --- Toast bildirimi ---
+const toastEl = document.createElement('div')
+toastEl.id = 'toast'
+document.body.appendChild(toastEl)
+let _toastTimer = null
+function showToast(msg, durationMs = 3000) {
+  toastEl.textContent = msg
+  toastEl.classList.add('show')
+  clearTimeout(_toastTimer)
+  _toastTimer = setTimeout(() => toastEl.classList.remove('show'), durationMs)
+}
 
 function _actBtn(label) {
   const b = document.createElement('button')
@@ -191,6 +213,21 @@ function _actBtn(label) {
 function updateUndoBtn() {
   undoBtn.disabled = !history.canUndo()
 }
+
+// --- Ctrl+Z kısayolu ---
+window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+    e.preventDefault()
+    if (!history.canUndo()) return
+    const entry = history.undo()
+    if (!entry) return
+    toolValues[entry.name] = entry.val
+    setToolValue(entry.name, entry.val)
+    applyToMesh()
+    updateUndoBtn()
+    showToast('Geri alındı')
+  }
+})
 
 // --- Yükleme ekranı ---
 buildUploadScreen((data) => {
@@ -214,6 +251,16 @@ buildUploadScreen((data) => {
       undefined,
       () => addFallbackSphere()
     )
+  }
+
+  // Sunucudan gelen süre ve uyarıları göster
+  if (data?.seconds?.total) {
+    showToast(`Model hazır — ${data.seconds.total.toFixed(1)} sn`, 5000)
+  } else {
+    showToast('Model yüklendi')
+  }
+  if (data?.warnings?.length) {
+    setTimeout(() => showToast(`⚠ ${data.warnings.join(' · ')}`), 5000)
   }
 
   toolPanel.style.display = ''
