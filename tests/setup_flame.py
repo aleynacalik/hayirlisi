@@ -87,6 +87,8 @@ def collect(sources: list[Path], work: Path) -> tuple[list[Path], list[Path], li
             files.append(s)
     pkls, embs = [], []
     for p in files:
+        if "__MACOSX" in p.parts or p.name.startswith("._"):      # Mac'ten gelen kaynak çatalı çöpü
+            continue
         low = p.name.lower()
         if low.endswith(".pkl") and "flame" in low and not re.search(r"mask|texture|embedding", low):
             pkls.append(p)
