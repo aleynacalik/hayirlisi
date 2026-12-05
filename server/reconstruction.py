@@ -12,6 +12,7 @@ from PIL import Image
 
 from texture.glb import read_glb, write_glb
 from texture.make_flame_template import build_template
+from texture.occlusion import apply_occlusion, shade_factor, vertex_openness
 from texture.project import TexelMap, blend_textures
 
 
@@ -92,7 +93,7 @@ class Reconstructor:
             return check_photo(rgb, slot, self.detector)
 
     def reconstruct(self, files, dest: Path, video=None) -> dict:
-        from geometry.nose import refine_nose
+        from geometry.nose import nose_mask, refine_nose
 
         images = {}
         observations = {}
@@ -137,7 +138,8 @@ class Reconstructor:
                 raise BadPhoto("Yüz modeli hesaplanamadı. Başka açılardan çekilmiş fotoğraflarla deneyin.")
 
             started = perf_counter()
-            refined = refine_nose(self.fitter, fit, observations)
+            # Seyrek burun noktalarına otururken uçta tek köşelik bir çıkıntı oluşmasını azalt.
+            refined = refine_nose(self.fitter, fit, observations, lam_l=1.0)
             nose_seconds = perf_counter() - started
             if np.isfinite(refined.verts).all():
                 fit = refined
@@ -156,6 +158,11 @@ class Reconstructor:
         )
         if not visible.any():
             raise BadPhoto("Fotoğraflar modele yansıtılamadı. Yüzü kadrajın ortasına alıp tekrar deneyin.")
+        # Burun deliğinin içi fotoğraflarda görünmez; ten rengiyle dolup ışıkta parlamasın.
+        nose_region = np.zeros(len(fit.verts), bool)
+        nose_region[nose_mask(fit.verts.astype(np.float64))[0]] = True
+        openness = vertex_openness(fit.verts, self.fitter.flame.faces, nose_region)
+        apply_occlusion(texture, self.atlas, self.faces, shade_factor(openness)[self.flame_idx])
         textured = perf_counter() - started
 
         started = perf_counter()
