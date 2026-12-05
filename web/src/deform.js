@@ -84,7 +84,7 @@ export function applyDeformations(base, tools, values, anchors) {
       // axis = [1,0,0] -> X ekseni etrafında döndür (Y-Z düzlemi)
       for (let j = 0; j < tool.idx.length; j++) {
         const vi = tool.idx[j] * 3
-        const a = (val * Math.PI / 180) * tool.w[j]
+        const a = -(val * Math.PI / 180) * tool.w[j]   // + değer = uç KALKAR (X ekseninde sağ el kuralında + açı ucu indirir, işaret ters)
         const c = Math.cos(a)
         const s = Math.sin(a)
         const ry = out[vi + 1] - pivot[1]

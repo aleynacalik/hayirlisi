@@ -43,6 +43,24 @@ python geometry/convert_flame.py <flame2023_Open.pkl> assets/flame/flame.npz
 python geometry/make_mp2flame.py <mediapipe_landmark_embedding.npz> assets/flame/flame.npz contract/mp2flame.npz
 ```
 
+### Hızlı yol (aynı kurulum, tek komutla)
+
+FLAME sitesinden iki zip'i indirip `Downloads` klasörüne bırakın (hesap ve lisans onayı gerekir, otomatik indirilmez), sonra:
+
+```
+.venv\Scripts\python tests\setup_flame.py      # zip'leri bulur, dönüştürür, doğrular, assets\flame ve contract'a koyar
+```
+
+## Canlı çalıştırma (sunucu + arayüz)
+
+```
+powershell -ExecutionPolicy Bypass -File tests\start_live.ps1          # başlatır, tarayıcıyı açar
+powershell -ExecutionPolicy Bypass -File tests\start_live.ps1 -Stop    # durdurur
+```
+
+`flame.npz`, `contract/mp2flame.npz` ve `assets/face_landmarker.task` üçü de varsa **gerçek analiz**, biri eksikse sunucu
+**sahte modda** (küre) çalışır ve hangisinin eksik olduğu yazılır. Modeller `C:\hack_data\live` altına yazılır (repo dışı).
+
 ## Atıflar
 
 - **FLAME 2023 Open**, Max Planck Institute for Intelligent Systems, [CC BY 4.0](https://flame.is.tue.mpg.de/modellicense.html). Değişiklikler: pkl dosyası içerik değiştirilmeden `flame.npz` formatına dönüştürüldü; şablon üzerinde `xatlas` ile UV açıldı, doku eklendi ve GLB'ye çevrildi (`texture/make_flame_template.py`). Üretilen şablon GLB bu modelin türevidir, aynı atıf geçerlidir.

@@ -182,7 +182,7 @@ _COMP = {5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<
 _NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 
 
-def read_glb(path) -> dict:
+def read_glb(path, *, include_texture=True) -> dict:
     """GLB'yi pygltflib'den bagimsiz okur (dogrulama ve olcum betikleri icin).
 
     Girdi bir dosya yolu veya GLB baytlari olabilir.
@@ -213,15 +213,17 @@ def read_glb(path) -> dict:
 
     prim = doc["meshes"][0]["primitives"][0]
     at = prim["attributes"]
-    img = doc["images"][0]
-    ibv = doc["bufferViews"][img["bufferView"]]
-    jpeg = blob[ibv["byteOffset"]: ibv["byteOffset"] + ibv["byteLength"]]
-    return {
+    result = {
         "verts": accessor(at["POSITION"]),
         "normals": accessor(at["NORMAL"]),
         "uv": accessor(at["TEXCOORD_0"]),
         "flame_idx": accessor(at[FLAME_IDX_ATTR]).astype(np.int64),
         "faces": accessor(prim["indices"]).reshape(-1, 3).astype(np.int64),
-        "texture": np.asarray(Image.open(io.BytesIO(jpeg)).convert("RGB")),
         "gltf": doc,
     }
+    if include_texture:
+        img = doc["images"][0]
+        ibv = doc["bufferViews"][img["bufferView"]]
+        jpeg = blob[ibv["byteOffset"]: ibv["byteOffset"] + ibv["byteLength"]]
+        result["texture"] = np.asarray(Image.open(io.BytesIO(jpeg)).convert("RGB"))
+    return result
