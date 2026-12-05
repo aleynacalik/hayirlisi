@@ -86,7 +86,33 @@ const STYLE = `
 #progress-step { color: rgba(255,255,255,.5); font-size: .82rem; font-family: system-ui; letter-spacing: .05em; }
 #progress-time { color: rgba(255,255,255,.25); font-size: .72rem; font-family: system-ui; }
 #progress-warnings { color: rgba(255,180,80,.5); font-size: .72rem; max-width: 320px; text-align: center; }
+#progress-close {
+  display: none; padding: 9px 28px; background: transparent;
+  border: 1px solid rgba(255,255,255,.3); border-radius: 980px;
+  color: rgba(255,255,255,.85); font-size: .78rem; letter-spacing: .05em;
+  cursor: pointer; transition: all .2s; text-transform: uppercase;
+}
+#progress-close:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.55); color: #fff; }
 `
+
+// Her yuva için kabul edilen baş açısı (yaw, derece).
+// Sunucu ideal aralığı daha dar tutar (ön ±12°, çapraz 25-65°); burada hafif sınır
+// sapmalarına uyarı ile izin verilir, çok yanlış açı (ör. ön yuvada yan yüz, ters çapraz)
+// kesinlikle engellenir.
+const ALLOWED_YAW = {
+  front:   [-20, 20],
+  right45: [15, 75],
+  left45:  [-75, -15],
+}
+
+function isAngleAcceptable(slotId, data) {
+  if (!data?.ok) return false
+  if (typeof data.yaw === 'number' && Number.isFinite(data.yaw)) {
+    const range = ALLOWED_YAW[slotId]
+    if (range) return data.yaw >= range[0] && data.yaw <= range[1]
+  }
+  return data.slot_detected === slotId
+}
 
 export function buildUploadScreen(onReady) {
   // onReady(formData, files) çağrılır, { model_url, anchors, seconds, warnings } döner
@@ -106,8 +132,9 @@ export function buildUploadScreen(onReady) {
   slotRow.id = 'slot-row'
 
   const fileMap = {}       // slotId -> File
-  const detectedMap = {}   // slotId -> sunucudan dönen gerçek açı
-  const checkedMap = {}    // slotId -> /api/check cevabı alındı mı
+  const stateMap = {}      // slotId -> 'pending' | 'ok' | 'invalid' | 'offline'
+  const reasonMap = {}     // slotId -> 'wrong' | 'noface' | 'error' | null
+  const checkSeq = {}      // slotId -> son istek numarası (eski yanıtları yoksay)
   const cards = {}
 
   SLOTS.forEach(slot => {
@@ -158,6 +185,7 @@ export function buildUploadScreen(onReady) {
 
     input.addEventListener('change', () => {
       if (input.files[0]) handleFile(slot.id, input.files[0], preview, warnings, card)
+      input.value = ''
     })
 
     slotRow.appendChild(card)
@@ -185,19 +213,29 @@ export function buildUploadScreen(onReady) {
   timeEl.id = 'progress-time'
   const warnEl = document.createElement('div')
   warnEl.id = 'progress-warnings'
-  overlay.append(spinner, stepEl, timeEl, warnEl)
+  const closeBtn = document.createElement('button')
+  closeBtn.id = 'progress-close'
+  closeBtn.type = 'button'
+  closeBtn.textContent = 'Geri Dön'
+  closeBtn.addEventListener('click', () => {
+    overlay.classList.remove('visible')
+    updateBtn()
+  })
+  overlay.append(spinner, stepEl, timeEl, warnEl, closeBtn)
   document.body.appendChild(overlay)
 
   // --- Yardımcılar ---
   function handleFile(slotId, file, preview, warningsEl, card) {
     fileMap[slotId] = file
-    checkedMap[slotId] = false
-    detectedMap[slotId] = null
+    stateMap[slotId] = 'pending'
+    reasonMap[slotId] = null
+    const seq = (checkSeq[slotId] ?? 0) + 1
+    checkSeq[slotId] = seq
     card.classList.add('filled')
     preview.src = URL.createObjectURL(file)
     warningsEl.innerHTML = ''
     updateBtn()
-    checkSlot(slotId, file, warningsEl)
+    checkSlot(slotId, file, warningsEl, seq)
   }
 
   function updateBtn() {
@@ -207,62 +245,78 @@ export function buildUploadScreen(onReady) {
       poseWarning.textContent = ''
       return
     }
-    // Her slot'un kendi açısıyla eşleşmesi şart. Henüz /api/check yanıtlamamış
-    // slotu bilmediğimiz için "yanlış" sayma; sadece yanıt gelenlerde uyumsuzluk
-    // varsa veya henüz tam yanıt yoksa butonu pasif tut.
-    const checkedAll = SLOTS.every(s => checkedMap[s.id])
-    if (!checkedAll) {
+    if (SLOTS.some(s => stateMap[s.id] === 'pending')) {
       btn.classList.remove('ready')
       poseWarning.textContent = 'Fotoğraflar kontrol ediliyor…'
       return
     }
-    const wrong = SLOTS.filter(s => detectedMap[s.id] && detectedMap[s.id] !== s.id)
-    const unknown = SLOTS.filter(s => !detectedMap[s.id])
-    if (wrong.length || unknown.length) {
+    const wrong = SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] === 'wrong')
+    const bad = SLOTS.filter(s => stateMap[s.id] === 'invalid' && reasonMap[s.id] !== 'wrong')
+    if (wrong.length || bad.length) {
       btn.classList.remove('ready')
       const parts = []
       if (wrong.length) {
-        parts.push('Yanlış slot: ' + wrong.map(s => s.label).join(', '))
+        parts.push('Yanlış açı: ' + wrong.map(s => s.label).join(', '))
       }
-      if (unknown.length) {
-        parts.push('Açı tanınmadı: ' + unknown.map(s => s.label).join(', '))
+      if (bad.length) {
+        parts.push('Geçersiz fotoğraf: ' + bad.map(s => s.label).join(', '))
       }
       poseWarning.textContent = parts.join(' · ') + ' — doğru açıdan fotoğraf yükleyin.'
       return
     }
     btn.classList.add('ready')
-    poseWarning.textContent = ''
+    poseWarning.textContent = SLOTS.some(s => stateMap[s.id] === 'offline')
+      ? 'Sunucu kontrolü yapılamadı, devam edebilirsiniz.'
+      : ''
   }
 
-  async function checkSlot(slotId, file, warningsEl) {
+  async function checkSlot(slotId, file, warningsEl, seq) {
     try {
       const fd = new FormData()
       fd.append('image', file)
       fd.append('slot', slotId)
       const res = await fetch('/api/check', { method: 'POST', body: fd })
+      if (checkSeq[slotId] !== seq) return
 
       if (!res.ok) {
         const msg = await _parseError(res)
+        stateMap[slotId] = 'invalid'
+        reasonMap[slotId] = 'error'
         warningsEl.innerHTML = ''
         addWarn(warningsEl, msg, false)
+        updateBtn()
         return
       }
 
       const data = await res.json()
-      checkedMap[slotId] = true
-      detectedMap[slotId] = data.slot_detected ?? null
+      if (checkSeq[slotId] !== seq) return
+
+      const accepted = isAngleAcceptable(slotId, data)
+      stateMap[slotId] = accepted ? 'ok' : 'invalid'
+      reasonMap[slotId] = accepted ? null : (data.ok ? 'wrong' : 'noface')
+
       warningsEl.innerHTML = ''
-      if (data.ok && data.warnings.length === 0) {
+      const serverWarnings = Array.isArray(data.warnings) ? data.warnings : []
+      if (data.ok && accepted && serverWarnings.length === 0) {
         addWarn(warningsEl, 'Fotoğraf uygun', true)
       }
-      data.warnings.forEach(w => addWarn(warningsEl, w, false))
+      serverWarnings.forEach(w => addWarn(warningsEl, w, false))
 
-      if (data.slot_detected && data.slot_detected !== slotId) {
-        addWarn(warningsEl, `Bu fotoğraf "${labelOf(data.slot_detected)}" gibi görünüyor`, false)
+      if (data.ok && !accepted) {
+        const extra = data.slot_detected && data.slot_detected !== slotId
+          ? `Bu fotoğraf "${labelOf(data.slot_detected)}" gibi görünüyor`
+          : `Baş açısı bu alan için çok farklı (${typeof data.yaw === 'number' ? `${data.yaw.toFixed(0)}°` : 'belirsiz'})`
+        if (!serverWarnings.some(w => w.includes('gibi görünüyor'))) {
+          addWarn(warningsEl, extra, false)
+        }
       }
       updateBtn()
     } catch {
-      // Sunucu henüz çalışmıyor; sessizce geç — buton allFilled ile aktifleşir
+      if (checkSeq[slotId] !== seq) return
+      // Sunucu henüz çalışmıyor; kontrolü kilitleme
+      stateMap[slotId] = 'offline'
+      reasonMap[slotId] = null
+      updateBtn()
     }
   }
 
@@ -293,6 +347,8 @@ export function buildUploadScreen(onReady) {
   btn.addEventListener('click', async () => {
     btn.classList.remove('ready')
     overlay.classList.add('visible')
+    spinner.style.display = ''
+    closeBtn.style.display = 'none'
     stepEl.textContent = 'Fotoğraflar gönderiliyor…'
     timeEl.textContent = '0.0 sn'
     warnEl.textContent = ''
@@ -321,9 +377,10 @@ export function buildUploadScreen(onReady) {
       onReady(data)
     } catch (err) {
       clearInterval(timer)
+      spinner.style.display = 'none'
       stepEl.textContent = '⚠ Hata'
-      warnEl.textContent = err.message
-      btn.classList.add('ready')
+      warnEl.textContent = err.message || 'Model oluşturulamadı'
+      closeBtn.style.display = 'inline-block'
     }
   })
 
