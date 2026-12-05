@@ -67,6 +67,10 @@ const STYLE = `
 }
 #reconstruct-btn.ready { opacity: 1; pointer-events: auto; border-color: rgba(255,255,255,.3); color: rgba(255,255,255,.85); }
 #reconstruct-btn.ready:hover { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.5); color: #fff; }
+#pose-warning {
+  min-height: 1em; color: rgba(255,180,80,.7); font-size: .72rem;
+  letter-spacing: .03em; text-align: center; max-width: 360px;
+}
 #progress-overlay {
   position: fixed; inset: 0; background: rgba(0,0,0,.92);
   display: none; flex-direction: column;
@@ -101,7 +105,9 @@ export function buildUploadScreen(onReady) {
   const slotRow = document.createElement('div')
   slotRow.id = 'slot-row'
 
-  const fileMap = {}  // slotId -> File
+  const fileMap = {}       // slotId -> File
+  const detectedMap = {}   // slotId -> sunucudan dönen gerçek açı
+  const checkedMap = {}    // slotId -> /api/check cevabı alındı mı
   const cards = {}
 
   SLOTS.forEach(slot => {
@@ -162,7 +168,10 @@ export function buildUploadScreen(onReady) {
   btn.id = 'reconstruct-btn'
   btn.textContent = '3D Model Oluştur'
 
-  screen.append(slotRow, btn)
+  const poseWarning = document.createElement('div')
+  poseWarning.id = 'pose-warning'
+
+  screen.append(slotRow, btn, poseWarning)
   document.body.appendChild(screen)
 
   // İlerleme overlay
@@ -182,6 +191,8 @@ export function buildUploadScreen(onReady) {
   // --- Yardımcılar ---
   function handleFile(slotId, file, preview, warningsEl, card) {
     fileMap[slotId] = file
+    checkedMap[slotId] = false
+    detectedMap[slotId] = null
     card.classList.add('filled')
     preview.src = URL.createObjectURL(file)
     warningsEl.innerHTML = ''
@@ -191,7 +202,36 @@ export function buildUploadScreen(onReady) {
 
   function updateBtn() {
     const allFilled = SLOTS.every(s => fileMap[s.id])
-    btn.classList.toggle('ready', allFilled)
+    if (!allFilled) {
+      btn.classList.remove('ready')
+      poseWarning.textContent = ''
+      return
+    }
+    // Her slot'un kendi açısıyla eşleşmesi şart. Henüz /api/check yanıtlamamış
+    // slotu bilmediğimiz için "yanlış" sayma; sadece yanıt gelenlerde uyumsuzluk
+    // varsa veya henüz tam yanıt yoksa butonu pasif tut.
+    const checkedAll = SLOTS.every(s => checkedMap[s.id])
+    if (!checkedAll) {
+      btn.classList.remove('ready')
+      poseWarning.textContent = 'Fotoğraflar kontrol ediliyor…'
+      return
+    }
+    const wrong = SLOTS.filter(s => detectedMap[s.id] && detectedMap[s.id] !== s.id)
+    const unknown = SLOTS.filter(s => !detectedMap[s.id])
+    if (wrong.length || unknown.length) {
+      btn.classList.remove('ready')
+      const parts = []
+      if (wrong.length) {
+        parts.push('Yanlış slot: ' + wrong.map(s => s.label).join(', '))
+      }
+      if (unknown.length) {
+        parts.push('Açı tanınmadı: ' + unknown.map(s => s.label).join(', '))
+      }
+      poseWarning.textContent = parts.join(' · ') + ' — doğru açıdan fotoğraf yükleyin.'
+      return
+    }
+    btn.classList.add('ready')
+    poseWarning.textContent = ''
   }
 
   async function checkSlot(slotId, file, warningsEl) {
@@ -209,17 +249,20 @@ export function buildUploadScreen(onReady) {
       }
 
       const data = await res.json()
+      checkedMap[slotId] = true
+      detectedMap[slotId] = data.slot_detected ?? null
       warningsEl.innerHTML = ''
       if (data.ok && data.warnings.length === 0) {
-        addWarn(warningsEl, '✓ Fotoğraf uygun', true)
+        addWarn(warningsEl, 'Fotoğraf uygun', true)
       }
       data.warnings.forEach(w => addWarn(warningsEl, w, false))
 
       if (data.slot_detected && data.slot_detected !== slotId) {
         addWarn(warningsEl, `Bu fotoğraf "${labelOf(data.slot_detected)}" gibi görünüyor`, false)
       }
+      updateBtn()
     } catch {
-      // Sunucu henüz çalışmıyor; sessizce geç
+      // Sunucu henüz çalışmıyor; sessizce geç — buton allFilled ile aktifleşir
     }
   }
 
