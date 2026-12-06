@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from geometry.contour import front_silhouette_region, widen_face, width_ratios
+from geometry.silhouette import deform_weights, fit_silhouettes, prepare_views
 from geometry.subdivide import loop_subdivide, vertex_parents
 from texture.ears_hair import (ear_texel_weight, ear_vertex_mask, estimate_hair_thickness, fix_ear_texture,
                                hair_weights, inflate_hair, inpaint_lower_face)
@@ -306,6 +307,8 @@ class Reconstructor:
         self.ear_texel_w = ear_texel_weight(self.atlas, self.faces, self.flame_idx, ear_vmask)
         # Ön yüz silüetine aday köşeler (kulak ve kafa arkası hariç): yüz çevresi düzeltmesi için
         self.front_region = front_silhouette_region(template, self.anchor_ids["nasion"], ear_vmask)
+        # Silüet düzeltmesi ağırlıkları: yüz ortası kilitli, kafatası/saç/yanak kenarı/çene altı serbest
+        self.sil_weights = deform_weights(template, self.anchor_ids["nasion"])
 
     def check(self, file, slot):
         from geometry.photo_check import check_photo
@@ -452,6 +455,35 @@ class Reconstructor:
                 print(f"[contour] oranlar={[round(r, 3) for r in used] or 'yok'}", flush=True)
         except Exception as error:  # noqa: BLE001
             print(f"[contour] atlandı: {type(error).__name__}", flush=True)
+
+        # Kafa şekli: fotoğrafların silüetine (saç dahil) göre kafatası, saç hacmi, yanak kenarı ve çene altı.
+        # Herhangi bir açıda örtüşme kötüleşirse geri alınır.
+        try:
+            good_cams = [c for c in fit.cams
+                         if c["view"] in SLOT_NAMES or fit.reproj_px.get(c["view"], {}).get("nose", 0.0) <= 6.5]
+            sil_views, sil_skipped = prepare_views(good_cams, images, observations)
+            if sil_views:
+                shaped, st = fit_silhouettes(fit.verts, self.fitter.flame.faces, sil_views, self.sil_weights)
+                before, after = np.array(st["iou_before"]), np.array(st["iou_after"])
+                ok = (np.isfinite(shaped).all() and (after >= before - 0.005).all()
+                      and after.mean() > before.mean() + 0.002)
+                if ok:
+                    fit.verts = shaped
+                    # Doku maskeleri eski (küçük) kafa şekline göre çıkarılmıştı; yeni saç bölgesi de
+                    # fotoğraftan dokulansın diye yeni şekle göre yeniden hesapla.
+                    mask_caches = {
+                        c["view"]: prepare_view_masks(images[c["view"]], observations[c["view"]], c, fit.verts,
+                                                      faces=self.fitter.flame.faces)
+                        for c in fit.cams
+                    }
+                names = [v["view"] for v in sil_views]
+                print(f"[silhouette] {'uygulandı' if ok else 'geri alındı'} "
+                      f"IoU {dict(zip(names, before.round(3)))} -> {dict(zip(names, after.round(3)))} "
+                      f"ort={st['moved_mm']:.1f}mm en çok={st['max_mm']:.1f}mm atlanan={sil_skipped}", flush=True)
+            else:
+                print(f"[silhouette] uygun açı yok (düz arka plan gerekli) atlanan={sil_skipped}", flush=True)
+        except Exception as error:  # noqa: BLE001
+            print(f"[silhouette] atlandı: {type(error).__name__}: {error}", flush=True)
 
         started = perf_counter()
         # Kamerası zayıf hizalanmış isteğe bağlı ek açılar (ör. 90° profil) burun dokusunda çiftleme yapmasın.
