@@ -10,6 +10,25 @@ const MEASURES = [
   { id: 'projection', a: 'subnasale', b: 'pronasale', label: 'Projeksiyon', color: 0x6e6e73 },
 ]
 
+// F15: Profil açıları (yan görünümde, yani sagital düzlemde ölçülür; derece).
+// c = açının tepe noktası. glabella / labrale_sup sunucudan gelir (reconstruction.profile_anchors);
+// burun–dudak açısında kolumella teğeti subnasale→pronasale çizgisiyle yaklaşıklanır (uç kalkıklığı aracıyla tutarlı);
+// yoksa (sahte/önizleme modu) açı gösterilmez. ref: literatürde sık verilen aralık; bilgi amaçlı, hedef değildir.
+const ANGLES = [
+  { id: 'nfa', c: 'nasion',    a: 'glabella',  b: 'pronasale',   label: 'Alın–burun açısı',  ref: [115, 135], color: 0x0a84ff },
+  { id: 'nla', c: 'subnasale', a: 'pronasale', b: 'labrale_sup', label: 'Burun–dudak açısı', ref: [90, 115],  color: 0xff9f0a },
+]
+
+// Sagital düzlemde (y-z) c tepe noktasındaki açı; derece.
+export function profileAngleDeg(c, a, b) {
+  const ux = a[1] - c[1], uz = a[2] - c[2]
+  const wx = b[1] - c[1], wz = b[2] - c[2]
+  const nu = Math.hypot(ux, uz), nw = Math.hypot(wx, wz)
+  if (!nu || !nw) return NaN
+  const cos = Math.min(1, Math.max(-1, (ux * wx + uz * wz) / (nu * nw)))
+  return Math.acos(cos) * 180 / Math.PI
+}
+
 const LABEL_STYLE = `
 #measure-overlay {
   position: absolute; inset: 0; pointer-events: none;
@@ -25,6 +44,8 @@ const LABEL_STYLE = `
   font-variant-numeric: tabular-nums; letter-spacing: .02em;
   box-shadow: 0 1px 3px rgba(0,0,0,.08);
 }
+.measure-label.angle { border-left: 3px solid var(--angle-color, #0a84ff); }
+.measure-label .ref { color: #8e8e93; margin-left: 4px; }
 `
 
 export class MeasurementOverlay {
@@ -61,6 +82,16 @@ export class MeasurementOverlay {
       el.textContent = `${m.label}: —`
       this._overlay.appendChild(el)
       this._labels[m.id] = el
+    }
+    for (const g of ANGLES) {
+      const el = document.createElement('div')
+      el.className = 'measure-label angle'
+      el.dataset.id = g.id
+      el.style.setProperty('--angle-color', `#${g.color.toString(16).padStart(6, '0')}`)
+      el.title = `Literatürde sık verilen aralık ${g.ref[0]}–${g.ref[1]}°. Bilgi amaçlıdır, hedef değildir.`
+      el.style.visibility = 'hidden'
+      this._overlay.appendChild(el)
+      this._labels[g.id] = el
     }
   }
 
@@ -136,6 +167,20 @@ export class MeasurementOverlay {
       this._group.add(line)
       this._lines[m.id] = line
     }
+
+    // Açılar: a–c–b kırık çizgisi
+    for (const g of ANGLES) {
+      const pts = [g.a, g.c, g.b].map(n => this._liveAnchor(n))
+      if (pts.some(p => !p)) continue
+      const geom = new THREE.BufferGeometry().setFromPoints(pts.map(p => new THREE.Vector3(...p)))
+      const mat = new THREE.LineBasicMaterial({
+        color: g.color, transparent: true, opacity: .8, depthTest: false,
+      })
+      const line = new THREE.Line(geom, mat)
+      line.renderOrder = 999
+      this._group.add(line)
+      this._lines[g.id] = line
+    }
   }
 
   setActive(active) {
@@ -182,6 +227,31 @@ export class MeasurementOverlay {
       el.textContent = `${m.label}: ${distMm.toFixed(1)} mm`
 
       // Kamera arkasındaysa gizle
+      el.style.visibility = v.z < 1 ? 'visible' : 'hidden'
+    }
+
+    for (const g of ANGLES) {
+      const el = this._labels[g.id]
+      const a = this._liveAnchor(g.a), c = this._liveAnchor(g.c), b = this._liveAnchor(g.b)
+      if (!a || !b || !c) { el.style.visibility = 'hidden'; continue }
+      const line = this._lines[g.id]
+      if (line) {
+        const arr = line.geometry.attributes.position.array
+        ;[a, c, b].forEach((p, k) => { arr[k * 3] = p[0]; arr[k * 3 + 1] = p[1]; arr[k * 3 + 2] = p[2] })
+        line.geometry.attributes.position.needsUpdate = true
+      }
+      const deg = profileAngleDeg(c, a, b)
+      // Etiketi tepe noktasının biraz önüne koy (yüzün dışına, +z)
+      v.set(c[0], c[1], c[2] + 0.012)
+      v.project(this.camera)
+      el.style.left = `${(v.x * 0.5 + 0.5) * w}px`
+      el.style.top  = `${(-v.y * 0.5 + 0.5) * h}px`
+      el.innerHTML = ''
+      el.append(`${g.label}: ${Number.isFinite(deg) ? deg.toFixed(1) : '—'}°`)
+      const ref = document.createElement('span')
+      ref.className = 'ref'
+      ref.textContent = `(lit. ${g.ref[0]}–${g.ref[1]}°)`
+      el.appendChild(ref)
       el.style.visibility = v.z < 1 ? 'visible' : 'hidden'
     }
   }

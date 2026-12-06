@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, FiniteFloat
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from server.reconstruction import BadPhoto, REGIONS_PATH, REQUIRED_ASSETS, Reconstructor
+from server.reconstruction import BadPhoto, REGIONS_PATH, REQUIRED_ASSETS, Reconstructor, profile_anchors
 from texture.glb import read_glb, write_glb
 from texture.make_test_glb import make_checker, make_uv_sphere
 
@@ -76,6 +76,10 @@ def load_template_preview(path: Path) -> PreviewModel:
         if not matches.size:
             raise ValueError(f"FLAME şablonunda {name} için gereken {index} numaralı köşe bulunamadı")
         anchors[name] = model["verts"][matches[0]].tolist()
+    # Profil açıları için ek noktalar (glabella, kolumella, üst dudak); FLAME sırasına geri çevrilerek hesaplanır.
+    flame_verts = np.zeros((int(model["flame_idx"].max()) + 1, 3))
+    flame_verts[model["flame_idx"]] = model["verts"]
+    anchors.update(profile_anchors(flame_verts, regions["anchors"]))
     return PreviewModel(glb, anchors, TEMPLATE_WARNING)
 
 

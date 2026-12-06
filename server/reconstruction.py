@@ -80,6 +80,38 @@ def assign_slots(yaws: dict) -> dict:
     return mapping
 
 
+def profile_anchors(verts, anchors: dict) -> dict:
+    """Profil açıları için ek noktalar (metre, kanonik poz): glabella ve üst dudak.
+
+    contract'taki noktalara dokunmadan, oturtulmuş kafanın orta çizgisinden seçilir:
+    - glabella: nasion'un 9–15 mm üstünde en öndeki nokta (alın–burun açısı)
+    - labrale_sup: subnasale'nin 4–20 mm altında en öndeki nokta (burun–dudak açısı)
+    Bulunamayan nokta döndürülmez; arayüz o açıyı göstermez.
+    """
+    V = np.asarray(verts, dtype=np.float64) * 1000.0
+    need = ("nasion", "pronasale", "subnasale")
+    if any(name not in anchors for name in need):
+        return {}
+    nasion, subnasale = V[anchors["nasion"]], V[anchors["subnasale"]]
+    mid = np.abs(V[:, 0] - nasion[0]) < 2.0
+    out = {}
+
+    def most_anterior(mask):
+        idx = np.flatnonzero(mask)
+        return int(idx[np.argmax(V[idx, 2])]) if idx.size else None
+
+    # Ortalama yüzde alın nasion'dan yukarı düzgünce geriye eğilir; geniş bantta "en önde" alt sınıra
+    # yapışır. Tipik yumuşak doku glabella yüksekliği olan dar bantta en öndeki nokta seçilir.
+    i = most_anterior(mid & (V[:, 1] >= nasion[1] + 9.0) & (V[:, 1] <= nasion[1] + 15.0))
+    if i is not None:
+        out["glabella"] = i
+    i = most_anterior(mid & (V[:, 1] <= subnasale[1] - 4.0) & (V[:, 1] >= subnasale[1] - 20.0)
+                      & (V[:, 2] > subnasale[2] - 15.0))
+    if i is not None:
+        out["labrale_sup"] = i
+    return {name: (V[i] / 1000.0).tolist() for name, i in out.items()}
+
+
 def decode_photo(file):
     from geometry.landmarks import load_image
 
@@ -391,7 +423,10 @@ class Reconstructor:
         started = perf_counter()
         write_model(dest, verts, self.faces, self.uv, texture, self.flame_idx)
         return {
-            "anchors": {name: fit.verts[index].tolist() for name, index in self.anchor_ids.items()},
+            "anchors": {
+                **{name: fit.verts[index].tolist() for name, index in self.anchor_ids.items()},
+                **profile_anchors(fit.verts, self.anchor_ids),
+            },
             "seconds": {"check": checked, "fit": fit.seconds, "nose": nose_seconds,
                         "texture": textured, "glb": perf_counter() - started},
             "warnings": warnings + fit.warnings,
