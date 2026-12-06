@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from scipy.spatial.transform import Rotation
 
-from server.video import select_video_slots, select_video_views
+from server.video import _yaw_function, select_video_slots, select_video_views
 
 POINTS = np.array([[0, 0, 1], [1, 0, 0], [0, 1, 0], [-1, -1, 0]], np.float32)
 TILES = (np.indices((96, 96)).sum(axis=0) // 5 % 2 * 75).astype(np.uint8)
@@ -77,6 +77,21 @@ class VideoOnlyTests(unittest.TestCase):
         fitter, detector = fake_models({"front": 0, "right": 45, "left": -45})
         slots = select_video_slots(BytesIO(make_video(["front", "right"])), detector, fitter)
         self.assertEqual(set(slots), {"front", "right45"})
+
+    def test_profile_frame_beats_mid_angle_frame(self):
+        # Sağda 30° ve 60° kareler; ±45 zaten var. Burun profili için 60° seçilmeli.
+        fitter, detector = fake_models({"front": 30, "right": 60, "left": -44})
+        supplied = {k: observation(a) for k, a in {"front": 0, "right45": 45, "left45": -45}.items()}
+        extra = select_video_views(BytesIO(make_video(["front", "right", "front"])), detector, fitter, supplied)
+        self.assertEqual(set(extra), {"video_right"})
+        self.assertAlmostEqual(_yaw_function(fitter)(extra["video_right"][1]), 60, delta=1)
+
+    def test_profile_close_to_diagonal_is_still_used(self):
+        # 58° kare mevcut 47° çaprazdan yalnız 11° uzak; eskiden atılırdı, artık profil olarak alınır.
+        fitter, detector = fake_models({"front": 0, "right": 58, "left": -47})
+        supplied = {k: observation(a) for k, a in {"front": 0, "right45": 47, "left45": -47}.items()}
+        extra = select_video_views(BytesIO(make_video(["right", "front", "left"])), detector, fitter, supplied)
+        self.assertEqual(set(extra), {"video_right"})
 
     def test_invalid_container(self):
         fitter, detector = fake_models({"front": 0, "right": 45, "left": -45})

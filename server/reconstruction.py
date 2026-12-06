@@ -487,6 +487,11 @@ class Reconstructor:
                     observations[view] = detection
                 if not selected and not video_only:
                     warnings.append("Videodan ek bir net açı seçilemedi. Fotoğraflar kullanıldı.")
+                from server.video import PROFILE_MIN_YAW
+
+                if not any(abs(self.yaw(det)) >= PROFILE_MIN_YAW for det in observations.values()):
+                    warnings.append("Burun profilini gösteren net bir yan kare bulunamadı; burun şekli yaklaşık "
+                                    "kaldı. Videoda başınızı iki yana da yavaşça tam yana (90°'ye yakın) çevirin.")
             checked = perf_counter() - started
             try:
                 # 90° tam yan profil fotoğrafları ve aşırı yan (≥70°) video kareleri genel yüz şeklini
