@@ -100,6 +100,7 @@ def _visible_samples(
     offset,
     depth_tolerance,
     mask=None,
+    min_facing: float = 0.30,
 ):
     image = np.asarray(image)
     rotation = np.asarray(rotation, dtype=np.float32)
@@ -119,29 +120,31 @@ def _visible_samples(
         mask_arr = np.asarray(mask, dtype=bool)
         if mask_arr.shape != (height, width):
             raise ValueError("Yüz maskesi kaynak görüntüyle aynı boyutta olmalı")
-        # Maske kenarında (şakak/saç sınırı) sert çizgi olmaması için ~14 px yumuşak sönümleme
+        # Maske sınırına yakın ağırlıkları yumuşakça sıfıra indir (kenar bulaşması ve sert çizgiyi engeller)
         if mask_arr.any() and (~mask_arr).any():
             dist_in = cv2.distanceTransform(mask_arr.astype(np.uint8), cv2.DIST_L2, 3)
-            fade_px = max(8.0, min(height, width) * 0.014)
-            mask_feather = np.clip(dist_in / fade_px, 0.0, 1.0).reshape(-1)
+            fade_px = max(12.0, min(height, width) * 0.018)
+            t = np.clip(dist_in / fade_px, 0.0, 1.0)
+            mask_feather = (t * t * (3.0 - 2.0 * t)).reshape(-1)
         mask = mask_arr.reshape(-1)
 
     camera = verts @ rotation.T
     pixels = camera[:, :2] * np.array([scale, -scale], dtype=np.float32) + offset
     facing = normals @ rotation[2]
-    z_mid_v = 0.5 * (float(verts[:, 2].min()) + float(verts[:, 2].max()))
-    # Kulak arkası / ense bölgesinde (z < z_mid) arka plandaki koyu kıyafet sızmasını önle
-    min_facing_v = np.where(verts[:, 2] < z_mid_v, 0.22, 0.12).astype(np.float32)
-    vertex_projection = np.column_stack((pixels, -camera[:, 2], facing, min_facing_v))
+    # n·v < min_facing (varsayılan 0.30) olan sıyırma açısındaki tekseller bu görünümden alınmaz
+    min_f = float(np.clip(min_facing, 0.0, 0.95))
+    vertex_projection = np.column_stack((pixels, -camera[:, 2], facing))
     depth = np.full(height * width, np.inf, dtype=np.float32)
     for _, _, points, image_index in _projected_rows(atlas, faces, vertex_projection, height, width):
         np.minimum.at(depth, image_index, points[:, 2])
 
+    inv_span = 1.0 / max(1.0 - min_f, 1e-4)
     for y, x, points, image_index in _projected_rows(atlas, faces, vertex_projection, height, width):
-        keep = (points[:, 3] > points[:, 4]) & (points[:, 2] <= depth[image_index] + depth_tolerance)
+        keep = (points[:, 3] > min_f) & (points[:, 2] <= depth[image_index] + depth_tolerance)
         if mask is not None:
             keep &= mask[image_index]
-        eff_facing = points[keep, 3]
+        # n·v = min_facing sınırında sıfırdan yumuşakça başla -> görünümler arası keskin dikiş oluşmaz
+        eff_facing = np.clip((points[keep, 3] - min_f) * inv_span, 0.0, 1.0)
         if mask_feather is not None:
             eff_facing = eff_facing * mask_feather[image_index[keep]]
         yield y[keep], x[keep], _sample_rgb(image, points[keep, :2]), eff_facing
@@ -176,6 +179,7 @@ def project_texture(
     for y, x, rgb, _ in _visible_samples(
         verts, faces, atlas, normals, image,
         rotation=rotation, scale=scale, offset=offset, depth_tolerance=depth_tolerance,
+        min_facing=0.12,
     ):
         texture[y, x] = rgb
         visible[y, x] = True
@@ -199,9 +203,11 @@ def _match_overlap(colors, reference, overlap):
 
 
 def _finish_atlas(texture, seen, surface):
-    """Küçük doku boşluklarını kendi adasının renkleriyle onar, dışa 8 px pay bırak."""
+    """Reddedilen küçük/orta doku boşluklarını çevre renginden (inpaint) onar, dışa Voronoi dolgu yap."""
     count, labels, boxes, _ = cv2.connectedComponentsWithStats(surface.astype(np.uint8), connectivity=4)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    # 21x21 elips: n·v < 0.30 veya maske aşındırmasıyla oluşan yüz içi dar boşlukları çevre rengiyle doldurur,
+    # büyük görünmeyen baş arkası/tepesi alanlarını ise fill_head'e bırakır.
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
     filled = seen.copy()
     for label in range(1, count):
         x, y, w, h, _ = boxes[label]
@@ -214,30 +220,30 @@ def _finish_atlas(texture, seen, surface):
         if not missing.any():
             continue
         dist_k, nearest = distance_transform_edt(~known, return_indices=True)
-        # 1) İç delikler: inpaint ile pürüzsüz doldur
+        # 1) İç delikler: çevre renginden Telea inpaint ile pürüzsüz doldur
         closed = cv2.morphologyEx(known.astype(np.uint8), cv2.MORPH_CLOSE, kernel,
                                   borderType=cv2.BORDER_CONSTANT, borderValue=0)
         holes = missing & (closed != 0)
         if holes.any():
             source = texture[rows][nearest[0], nearest[1]]
-            texture[rows][holes] = cv2.inpaint(source, holes.astype(np.uint8), 3, cv2.INPAINT_TELEA)[holes]
+            texture[rows][holes] = cv2.inpaint(source, holes.astype(np.uint8), 5, cv2.INPAINT_TELEA)[holes]
             filled[rows][holes] = True
-        # 2) Ada kenarındaki (MORPH_CLOSE'un erişemediği) 1-6 px sınır boşluklarını aynı adadan doldur;
-        #    böylece xatlas dikişinde ortalama arka plan rengi sızmaz.
-        rim = missing & (~holes) & (dist_k <= 6.0)
+        # 2) Ada kenarındaki 1-8 px sınır boşluklarını aynı adadan doldur (dikişte arka plan sızmasını önler)
+        rim = missing & (~holes) & (dist_k <= 8.0)
         if rim.any():
             texture[rows][rim] = texture[rows][nearest[0][rim], nearest[1][rim]]
             filled[rows][rim] = True
     if surface.any():
         # Tüm boş atlas arka planını en yakın adanın kenar rengiyle (Voronoi) doldur:
-        # WebGL mipmap (seviye 2-4) ve JPEG 8x8 bloklarında dikişe kahverengi arka plan sızmasını sıfırlar.
+        # WebGL mipmap (seviye 2-4) ve JPEG 8x8 bloklarında dikişe arka plan sızmasını sıfırlar.
         nearest = distance_transform_edt(~surface, return_distances=False, return_indices=True)
         pad = ~surface
         texture[pad] = texture[nearest[0][pad], nearest[1][pad]]
+    return filled
 
 
 def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, flame_idx=None):
-    """FitResult kameralarıyla yüz renklerini görünürlük ve bakış açısına göre harmanlar."""
+    """FitResult kameralarıyla yüz renklerini görünürlük, maske ve bakış açısına göre harmanlar."""
     verts = np.asarray(verts, dtype=np.float32)
     faces = np.asarray(faces)
     normals = compute_normals(verts, faces, weld=flame_idx)
@@ -245,6 +251,40 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
     color_sum = np.zeros((*weight_sum.shape, 3), dtype=np.float32)
     front = None
     front_weight = None
+
+    # Kulak bölgesi tespiti (gerçek FLAME kafası): profil fotoğrafı varsa kulağı yalnız o profilden al
+    ear_pos_mask = None
+    ear_neg_mask = None
+    has_prof_pos = False
+    has_prof_neg = False
+    surface = atlas.triangle >= 0
+    if len(verts) > 100 and surface.any():
+        y_min, y_max = float(verts[:, 1].min()), float(verts[:, 1].max())
+        z_min, z_max = float(verts[:, 2].min()), float(verts[:, 2].max())
+        y_span = max(y_max - y_min, 1e-6)
+        z_span = max(z_max - z_min, 1e-6)
+        z_mid = z_min + 0.48 * z_span
+        x_half = max(abs(float(verts[:, 0].min())), abs(float(verts[:, 0].max())), 1e-6)
+        sy_e, sx_e = np.nonzero(surface)
+        sc_e = faces[atlas.triangle[sy_e, sx_e]]
+        p_e = (atlas.barycentric[sy_e, sx_e, :, None] * verts[sc_e]).sum(axis=1)
+        ear_band = (
+            (p_e[:, 1] >= y_min + 0.36 * y_span) & (p_e[:, 1] <= y_min + 0.64 * y_span)
+            & (p_e[:, 2] >= z_mid - 0.10 * z_span) & (p_e[:, 2] <= z_mid + 0.16 * z_span)
+        )
+        ear_pos_mask = np.zeros(atlas.triangle.shape, dtype=bool)
+        ear_neg_mask = np.zeros(atlas.triangle.shape, dtype=bool)
+        pos_sel = ear_band & (p_e[:, 0] >= 0.78 * x_half)
+        neg_sel = ear_band & (p_e[:, 0] <= -0.78 * x_half)
+        ear_pos_mask[sy_e[pos_sel], sx_e[pos_sel]] = True
+        ear_neg_mask[sy_e[neg_sel], sx_e[neg_sel]] = True
+        for cam in cameras:
+            rx = float(np.asarray(cam["R"])[2, 0])
+            if rx >= 0.85:
+                has_prof_pos = True
+            elif rx <= -0.85:
+                has_prof_neg = True
+
     for camera in sorted(cameras, key=lambda c: c["view"] != "front"):
         view = camera["view"]
         colors = np.zeros(color_sum.shape, dtype=np.uint8)
@@ -252,9 +292,19 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
         for y, x, rgb, facing in _visible_samples(
             verts, faces, atlas, normals, images[view], rotation=camera["R"],
             scale=camera["s"], offset=camera["t"][:2], depth_tolerance=0.0025, mask=masks[view],
+            min_facing=0.30,
         ):
             colors[y, x] = rgb
-            weight[y, x] = np.clip(facing, 0, 1) ** 4
+            weight[y, x] = np.clip(facing, 0, 1) ** 3
+
+        # Kulak kuralı: o tarafın profil fotoğrafı varsa kulağa ön/çapraz fotoğrafı bulaştırma
+        if ear_pos_mask is not None:
+            rx = float(np.asarray(camera["R"])[2, 0])
+            if has_prof_pos and rx < 0.85:
+                weight[ear_pos_mask] = 0.0
+            if has_prof_neg and rx > -0.85:
+                weight[ear_neg_mask] = 0.0
+
         supported = weight > 0
         if supported.any():
             # Ada kenarında dışarıdaki 0'ların ağırlığı düşürmesini önlemek için normalize blur
@@ -268,7 +318,6 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
         weight_sum += weight
 
     visible = weight_sum > 0
-    surface = atlas.triangle >= 0
     texture = np.empty(color_sum.shape, dtype=np.uint8)
     colors = color_sum[visible] / weight_sum[visible, None]
     # Temel ten rengi: siyah saç/sakaldan koyulaşmaması için parlak orta-üst yüz piksellerinden tahmin et
@@ -283,7 +332,7 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
     texture[visible] = np.rint(colors).clip(0, 255).astype(np.uint8)
     if front is not None:
         # Ön görünümde yalnız gerçek orta yüzü (göz, burun, dudak, iç yanak) koru;
-        # şakak, favori ve kulaklar (|x| > 0.62 * yarı-genişlik) 45° yan fotoğraftan pürüzsüz gelsin.
+        # şakak, favori ve kulaklar (|x| > 0.62 * yarı-genişlik) 45°/profil fotoğraftan pürüzsüz gelsin.
         y, x = np.nonzero(front_weight > 0)
         corners = faces[atlas.triangle[y, x]]
         lateral = (atlas.barycentric[y, x] * verts[corners, 0]).sum(axis=1)
@@ -291,34 +340,6 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
         t = np.clip((0.64 - np.abs(lateral) / half_width) / 0.24, 0, 1)
         alpha = (t*t*(3-2*t) * np.clip(front_weight[y, x] / 0.18, 0, 1))[:, None]
         texture[y, x] = np.rint(front[y, x]*alpha + texture[y, x]*(1-alpha)).astype(np.uint8)
-    # Görünmeyen baş arkası/tepesi: kel ten rengi yerine görünen üst saç tonunu doğal geçişle uygula
-    # (yalnız saçlı deri ve baş arkası; ön yüzdeki burun deliği/ağız içi dokunulmaz).
-    if visible.any() and (~visible & surface).any() and len(verts) > 10:
-        sy, sx = np.nonzero(surface)
-        sc = faces[atlas.triangle[sy, sx]]
-        tex_p = (atlas.barycentric[sy, sx, :, None] * verts[sc]).sum(axis=1)
-        tex_y, tex_z = tex_p[:, 1], tex_p[:, 2]
-        y_min, y_max = float(verts[:, 1].min()), float(verts[:, 1].max())
-        y_span = max(y_max - y_min, 1e-6)
-        z_mid = 0.5 * (float(verts[:, 2].min()) + float(verts[:, 2].max()))
-        vis_surf = visible[sy, sx]
-        top_vis = vis_surf & (tex_y > y_min + 0.74 * y_span)
-        if top_vis.sum() >= 64:
-            top_cols = texture[sy[top_vis], sx[top_vis]].astype(np.float32)
-            lum = top_cols @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
-            p25, p65 = np.percentile(lum, [25, 65])
-            hair_sel = (lum >= p25) & (lum <= p65)
-            hair_fill = np.median(top_cols[hair_sel], axis=0) if hair_sel.any() else np.median(top_cols, axis=0)
-            is_scalp_or_back = (tex_y > y_min + 0.70 * y_span) | (tex_z < z_mid)
-            unseen_s = (~vis_surf) & is_scalp_or_back
-            if unseen_s.any():
-                uy, ux, u_y = sy[unseen_s], sx[unseen_s], tex_y[unseen_s]
-                h_blend = np.clip((u_y - (y_min + 0.48 * y_span)) / (0.14 * y_span), 0.0, 1.0)
-                h_blend = (h_blend * h_blend * (3.0 - 2.0 * h_blend))[:, None]
-                unseen_rgb = skin_fill[None, :] * (1.0 - h_blend) + hair_fill[None, :] * h_blend
-                # Baş arkasında düz plastik görünümü kırmak için çok hafif mat saç dokusu
-                grain = np.random.default_rng(0).normal(0.0, 4.5, size=(len(uy), 1)).astype(np.float32) * h_blend
-                texture[uy, ux] = np.rint(unseen_rgb + grain).clip(0, 255).astype(np.uint8)
     if visible.any():
-        _finish_atlas(texture, visible, surface)
+        visible = _finish_atlas(texture, visible, surface)
     return texture, visible

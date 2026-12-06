@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from geometry.segment import SEGMENTER_PATH, Segmenter
 from geometry.subdivide import loop_subdivide, vertex_parents
 from texture.fill_head import fill_head
 from texture.glb import read_glb, write_glb
@@ -176,23 +177,48 @@ def _connected_to_core(mask, core):
     return (labels == core_labels[0]).astype(np.uint8)
 
 
-def prepare_view_masks(rgb, detection, camera, verts, faces=None):
-    """GrabCut'ı bir kez çalıştırır; içbükey kafa maskesiyle alın-burun boşluğunu korur."""
+def prepare_view_masks(rgb, detection, camera, verts, faces=None, segmenter=None):
+    """Ön-plan ve doku maskelerini çıkarır; MediaPipe multiclass segmenter varsa onu kullanır."""
     core, skin_matches, points = _skin_and_core(rgb, detection)
     outline = _head_outline(rgb.shape[:2], camera, verts, faces=faces)
-    # GrabCut kesin ön-planı: içbükey kafanın içi (alın-burun ucu arasındaki boş havayı ASLA işaretlemez)
-    k_er = max(5, int(round(min(rgb.shape[:2]) * 0.015)) | 1)
+    h, w = rgb.shape[:2]
+    # İçbükey kafanın güvenli içi (alın-burun ucu arasındaki boş havayı ASLA işaretlemez)
+    k_er = max(5, int(round(min(h, w) * 0.015)) | 1)
     safe_core = (core & cv2.erode(outline, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_er, k_er)))).astype(np.uint8)
     if safe_core.sum() < 64:
         safe_core = core
+
+    if segmenter is not None:
+        seg = segmenter.segment(rgb)
+        # Yüz-ten + saç + boyun-ten; arka plan (0) ve kıyafet (4) kesinlikle dışlanır.
+        fg_raw = seg["head_fg"].astype(np.uint8)
+        # Silüet maskesi (burun ince ayarı için aşındırılmamış, gerçek sınır)
+        sil_mask = _connected_to_core(fg_raw, safe_core)
+        # Doku maskesi: 4-6 px aşındırma -> kenar duvar/arka plan bulaşmasını sıfırlar
+        erode_px = int(np.clip(round(min(h, w) * 0.0055), 4, 6))
+        k_tex = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * erode_px + 1, 2 * erode_px + 1))
+        fg_eroded = cv2.erode(fg_raw, k_tex)
+        fg_tex = _connected_to_core(fg_eroded, safe_core)
+        return dict(core=safe_core, skin=skin_matches, fg_tex=fg_tex, sil=sil_mask, seg_mode=True)
+
     fg_tex, fg_sil = _grabcut_foreground(rgb, safe_core, outline, points)
     sil_mask = _connected_to_core((fg_sil | (outline & skin_matches)).astype(np.uint8), safe_core)
-    return dict(core=safe_core, skin=skin_matches, fg_tex=fg_tex, sil=sil_mask)
+    return dict(core=safe_core, skin=skin_matches, fg_tex=fg_tex, sil=sil_mask, seg_mode=False)
 
 
 def finalize_texture_mask(cache, camera, verts, faces=None):
     """İnce ayar sonrası gerçek içbükey kafa/burun konturuna göre son doku maskesini üretir."""
     outline = _head_outline(cache["core"].shape, camera, verts, faces=faces)
+    if cache.get("seg_mode"):
+        # MediaPipe segmentasyon maskesi (4-6 px aşındırılmış): kaba Lab ten kutusunu geri ekleme!
+        # Yalnız FLAME kafasına hafif genişletilmiş alanla sınırla (arka plandaki başka kişileri at).
+        h, w = outline.shape[:2]
+        k_pad = max(9, int(round(min(h, w) * 0.025)) | 1)
+        head_zone = cv2.dilate(outline, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_pad, k_pad)))
+        combined = (cache["fg_tex"] & head_zone).astype(np.uint8)
+        if combined.sum() < 64:
+            combined = cache["fg_tex"]
+        return _connected_to_core(combined, cache["core"])
     combined = (cache["core"] | (outline & (cache["skin"] | cache["fg_tex"]))).astype(np.uint8)
     return _connected_to_core(combined, cache["core"])
 
@@ -210,6 +236,7 @@ class Reconstructor:
 
         self.fitter = Fitter()
         self.detector = Detector()
+        self.segmenter = Segmenter() if SEGMENTER_PATH.is_file() else None
         self.lock = Lock()
         self.template_points = self.fitter.emb.points(self.fitter.flame())[0].detach().cpu().numpy()
         self.anchor_ids = json.loads(REGIONS_PATH.read_text(encoding="utf-8"))["anchors"]
@@ -337,7 +364,8 @@ class Reconstructor:
             flame_faces = self.fitter.flame.faces
             mask_caches = {
                 c["view"]: prepare_view_masks(
-                    images[c["view"]], observations[c["view"]], c, fit.verts, faces=flame_faces
+                    images[c["view"]], observations[c["view"]], c, fit.verts,
+                    faces=flame_faces, segmenter=self.segmenter,
                 )
                 for c in fit.cams
             }

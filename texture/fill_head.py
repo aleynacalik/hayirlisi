@@ -21,9 +21,35 @@ from __future__ import annotations
 
 import time
 
+import cv2
 import numpy as np
 from scipy.ndimage import distance_transform_edt, gaussian_filter, zoom
 from scipy.spatial import cKDTree
+
+
+def _rgb_to_lab_f(rgb: np.ndarray) -> np.ndarray:
+    """(N, 3) veya (H, W, 3) float/uint8 RGB -> float32 OpenCV Lab."""
+    arr = np.rint(np.clip(rgb, 0, 255)).astype(np.uint8)
+    if arr.ndim == 2:
+        return cv2.cvtColor(arr[:, None, :], cv2.COLOR_RGB2LAB)[:, 0, :].astype(np.float32)
+    return cv2.cvtColor(arr, cv2.COLOR_RGB2LAB).astype(np.float32)
+
+
+def _lab_to_rgb_u8(lab: np.ndarray) -> np.ndarray:
+    """(N, 3) veya (H, W, 3) float32 OpenCV Lab -> uint8 RGB."""
+    arr = np.rint(np.clip(lab, 0, 255)).astype(np.uint8)
+    if arr.ndim == 2:
+        return cv2.cvtColor(arr[:, None, :], cv2.COLOR_LAB2RGB)[:, 0, :]
+    return cv2.cvtColor(arr, cv2.COLOR_LAB2RGB)
+
+
+def _smootherstep(x: np.ndarray, edge0, edge1) -> np.ndarray:
+    """C2 pürüzsüz geçiş (hem eğim hem eğrilik uçlarda sıfır)."""
+    denom = np.asarray(edge1, dtype=np.float32) - np.asarray(edge0, dtype=np.float32)
+    safe = np.where(np.abs(denom) < 1e-12, 1.0, denom)
+    t = np.clip((x - edge0) / safe, 0.0, 1.0)
+    t = np.where(np.abs(denom) < 1e-12, (x >= edge1).astype(np.float32), t)
+    return (t * t * t * (t * (t * 6.0 - 15.0) + 10.0)).astype(np.float32)
 
 
 def _smoothstep(x: np.ndarray, edge0, edge1) -> np.ndarray:
@@ -294,14 +320,35 @@ def _fill_head_3d(
     collar_suppress = lower_neck * _smoothstep(edge_to_skin, 25.0, 58.0) * (1.0 - hair_w)
     edge_rgb = edge_rgb * (1.0 - collar_suppress[:, None]) + nape_skin * collar_suppress[:, None]
 
-    # Yumuşak geçiş bandı: saçta ~2.2 cm, boyunda ~1.4 cm
-    base_feather = max(float(feather_m), 0.095 * y_span)
-    f_dist = base_feather * (1.0 * hair_w + 0.6 * (1.0 - hair_w))
-    blend = np.clip(dist_3d / np.maximum(f_dist, 1e-4), 0.0, 1.0)
-    blend = (blend * blend * (3.0 - 2.0 * blend))[:, None]
+    # Yumuşak geçiş bandı: geniş (~3.6 cm ≈ 40-50 px @2048) ve Lab uzayında renk denkleştirmeli
+    edge_lab = _rgb_to_lab_f(edge_rgb)
+    target_lab = _rgb_to_lab_f(target_rgb)
 
-    final_rgb = (1.0 - blend) * edge_rgb + blend * target_rgb
-    out[ay, ax] = np.rint(np.clip(final_rgb, 0.0, 255.0)).astype(np.uint8)
+    # Sınır yakınındaki (d < 1.6 cm) görünen kenar Lab tonuna göre sentetik saç/ten tonunu denkleştir
+    near_bnd = dist_3d < max(0.016, 0.065 * y_span)
+    near_hair = near_bnd & (hair_w > 0.65)
+    if near_hair.sum() >= 64:
+        shift_h = np.clip(
+            np.median(edge_lab[near_hair], axis=0) - np.median(target_lab[near_hair], axis=0),
+            [-14.0, -8.0, -8.0],
+            [14.0, 8.0, 8.0],
+        )
+        target_lab = target_lab + (hair_w[:, None] * shift_h[None, :])
+    near_skin = near_bnd & (hair_w < 0.25) & (apos[:, 1] > y_min + 0.22 * y_span)
+    if near_skin.sum() >= 64:
+        shift_s = np.clip(
+            np.median(edge_lab[near_skin], axis=0) - np.median(target_lab[near_skin], axis=0),
+            [-14.0, -8.0, -8.0],
+            [14.0, 8.0, 8.0],
+        )
+        target_lab = target_lab + ((1.0 - hair_w)[:, None] * shift_s[None, :])
+
+    base_feather = max(float(feather_m), 0.145 * y_span)
+    f_dist = base_feather * (1.0 * hair_w + 0.75 * (1.0 - hair_w))
+    blend = _smootherstep(dist_3d, 0.0, np.maximum(f_dist, 1e-4))[:, None]
+
+    final_lab = (1.0 - blend) * edge_lab + blend * target_lab
+    out[ay, ax] = _lab_to_rgb_u8(final_lab)
 
     # Tüm boş UV arka planını en yakın yüzey kenarıyla doldur (mipmap sızmasını sıfırlar)
     if surface.any() and not surface.all():
@@ -330,7 +377,7 @@ def _fill_head_2d(
     vis: np.ndarray,
     surface: np.ndarray,
     *,
-    feather_px: float = 28.0,
+    feather_px: float = 42.0,
     pad_px: int = 6,
     texture_grain: float = 0.04,
     seed: int = 0,
@@ -356,7 +403,7 @@ def _fill_head_2d(
 
     dist, nearest = distance_transform_edt(~vis, return_indices=True)
     edge_smooth = _fast_blur_rgb(tex[nearest[0], nearest[1]].astype(np.float32), sigma=max(feather_px * 0.45, 4.0))
-    blend = _smoothstep(dist.astype(np.float32), 0.0, max(float(feather_px), 1.0))
+    blend = _smootherstep(dist.astype(np.float32), 0.0, max(float(feather_px), 1.0))
 
     far_rgb = hair_w[:, :, None] * hair_color[None, None, :] + (1.0 - hair_w[:, :, None]) * skin_color[None, None, :]
     if texture_grain > 0.0:
@@ -364,9 +411,13 @@ def _fill_head_2d(
         amp = (texture_grain * 255.0) * (hair_w * blend)
         far_rgb = far_rgb + grain[:, :, None] * amp[:, :, None]
 
-    filled = ((1.0 - blend[:, :, None]) * edge_smooth + blend[:, :, None] * far_rgb) * neck_fade[:, :, None]
+    # Geniş Lab geçişi (30-50 px)
+    edge_lab = _rgb_to_lab_f(edge_smooth * neck_fade[:, :, None])
+    far_lab = _rgb_to_lab_f(far_rgb * neck_fade[:, :, None])
+    filled_lab = (1.0 - blend[:, :, None]) * edge_lab + blend[:, :, None] * far_lab
+    filled_u8 = _lab_to_rgb_u8(filled_lab)
     unseen = (~vis) & surface
-    out[unseen] = np.rint(np.clip(filled[unseen], 0.0, 255.0)).astype(np.uint8)
+    out[unseen] = filled_u8[unseen]
 
     if surface.any() and not surface.all() and pad_px > 0:
         s_dist, s_near = distance_transform_edt(~surface, return_indices=True)
@@ -383,8 +434,8 @@ def fill_head(
     verts: np.ndarray | None = None,
     faces: np.ndarray | None = None,
     atlas=None,
-    feather_px: float = 28.0,
-    feather_m: float = 0.024,
+    feather_px: float = 42.0,
+    feather_m: float = 0.036,
     pad_px: int = 6,
     texture_grain: float = 1.0,
     seed: int = 0,
