@@ -13,8 +13,10 @@ import numpy as np
 from PIL import Image
 
 from geometry.subdivide import loop_subdivide, vertex_parents
+from texture.ears_hair import (ear_texel_weight, ear_vertex_mask, estimate_hair_thickness, fix_ear_texture,
+                               hair_weights, inflate_hair)
 from texture.fill_head import fill_head
-from texture.glb import read_glb, write_glb
+from texture.glb import compute_normals, read_glb, write_glb
 from texture.make_flame_template import build_template
 from texture.occlusion import apply_occlusion, shade_factor, vertex_openness
 from texture.project import TexelMap, blend_textures
@@ -297,6 +299,10 @@ class Reconstructor:
             self.atlas = TexelMap(data["triangle"], data["barycentric"])
         canon_verts = self.fitter.flame.template.detach().cpu().numpy().astype(np.float32)[self.flame_idx]
         self.tshirt = TShirtOverlay.build(self.atlas, self.faces, canon_verts)
+        # Kulak kepçesi köşeleri (FLAME şablonundan bir kez) ve dokudaki karşılığı
+        template = self.fitter.flame.template.detach().cpu().numpy()
+        self.ear_texel_w = ear_texel_weight(
+            self.atlas, self.faces, self.flame_idx, ear_vertex_mask(template, self.anchor_ids["nasion"]))
 
     def check(self, file, slot):
         from geometry.photo_check import check_photo
@@ -451,6 +457,10 @@ class Reconstructor:
         )
         if not visible.any():
             raise BadPhoto("Fotoğraflar modele yansıtılamadı. Yüzü kadrajın ortasına alıp tekrar deneyin.")
+        # Kulak: saç/duvar düşen pikselleri ele, elenen ve görünmeyen kulağı ten rengine boya
+        texture, visible, ear_stats = fix_ear_texture(
+            texture, visible, verts, self.faces, self.atlas, self.ear_texel_w)
+        print(f"[ear] piksel={ear_stats['ear']} elenen={ear_stats['gated']} boyanan={ear_stats['painted']}", flush=True)
         # Fotoğrafta görünmeyen kafa tepesi, arkası ve enseyi 3D saç dokusuyla yumuşakça tamamla.
         texture = fill_head(texture, visible, verts=verts, faces=self.faces, atlas=self.atlas)
         # Kalıp modelin boyun altı ve omuz kısmına her örnekte sabit siyah bisiklet yaka tişört giydir.
@@ -463,7 +473,21 @@ class Reconstructor:
         textured = perf_counter() - started
 
         started = perf_counter()
-        write_model(dest, verts, self.faces, self.uv, texture, self.flame_idx)
+        out_verts = verts
+        try:
+            # Saç hacmi: FLAME kel kafa yüzeyidir; ön fotoğraftaki saç üst sınırına göre kafa tepesini dışa it.
+            front_cam = next((c for c in fit.cams if c["view"] == "front"), None)
+            thickness = (estimate_hair_thickness(fit.verts, front_cam, images["front"])
+                         if front_cam is not None and "front" in images else None)
+            if thickness is not None and thickness >= 0.004:
+                w = hair_weights(fit.verts, fit.verts[self.anchor_ids["nasion"]])
+                normals = compute_normals(fit.verts, self.fitter.flame.faces)
+                out_verts = inflate_hair(fit.verts, normals, w, thickness)[self.flame_idx]
+            print(f"[hair] kalinlik={'yok' if thickness is None else f'{thickness * 1000:.1f}mm'}", flush=True)
+        except Exception as error:  # noqa: BLE001
+            print(f"[hair] atlandı: {type(error).__name__}", flush=True)
+            out_verts = verts
+        write_model(dest, out_verts, self.faces, self.uv, texture, self.flame_idx)
         try:
             # Ek görünüm; hata verirse model yine teslim edilir, yalnız üst üste görünüm kapalı kalır.
             overlay_views = photo_views(fit.cams, images)
