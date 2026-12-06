@@ -63,6 +63,11 @@ const OPTIONAL_SLOTS = [
 
 const ALL_SLOTS = [...REQUIRED_SLOTS, ...OPTIONAL_SLOTS]
 
+// İsteğe bağlı kısa video (F13). Sunucu yalnız MP4/MOV ("ftyp" kapsayıcısı) okur.
+const VIDEO_ACCEPT = 'video/mp4,video/quicktime,.mp4,.mov,.m4v'
+const VIDEO_MAX_BYTES = 300 * 1024 * 1024
+const VIDEO_SECONDS = [3, 30]   // önerilen 5–10 sn; bu aralığın dışında yalnız uyarı
+
 const STYLE = `
 #upload-screen {
   position: fixed; inset: 0; background: #000;
@@ -134,6 +139,8 @@ const STYLE = `
 }
 .slot-card.optional .preview { width: 96px; height: 70px; }
 .slot-card.filled .preview { display: block; }
+.slot-card.video-card { width: 290px; }
+.slot-card.video-card .preview { width: 180px; height: 100px; background: #000; }
 .slot-card.filled .slot-icon { display: none; }
 .slot-warnings { width: 100%; display: flex; flex-direction: column; gap: 3px; }
 .warn-item {
@@ -239,7 +246,12 @@ export function buildUploadScreen(onReady) {
   tabCam.type = 'button'
   tabCam.className = 'mode-tab'
   tabCam.textContent = 'Kamerayla Tara'
-  modeTabs.append(tabFiles, tabCam)
+  const tabVideo = document.createElement('button')
+  tabVideo.type = 'button'
+  tabVideo.className = 'mode-tab'
+  tabVideo.textContent = 'Yalnız Video'
+  modeTabs.append(tabFiles, tabCam, tabVideo)
+  let mode = 'files'   // 'files' | 'camera' | 'video'
 
   // Dosya yükleme paneli
   const filesPanel = document.createElement('div')
@@ -332,6 +344,114 @@ export function buildUploadScreen(onReady) {
   OPTIONAL_SLOTS.forEach(slot => optRow.appendChild(createSlotCard(slot)))
   filesPanel.append(slotRow, optHeading, optRow)
 
+  // --- İsteğe bağlı video (F13) ---
+  // Fotoğraf kontrolünden (/api/check) bağımsızdır; yalnız 3D Model Oluştur'da gönderilir.
+  // Sunucu videodan fotoğraflarda olmayan en fazla iki net açı seçer.
+  let videoFile = null
+  let videoSeq = 0
+  const videoHeading = document.createElement('div')
+  videoHeading.className = 'optional-heading'
+  videoHeading.textContent = 'İsteğe bağlı kısa video'
+  const videoRow = document.createElement('div')
+  videoRow.className = 'slot-row'
+  const videoCard = document.createElement('div')
+  videoCard.className = 'slot-card optional video-card'
+  videoCard.id = 'video-slot'
+  videoCard.title = 'Video yükle'
+  const videoIcon = document.createElement('div')
+  videoIcon.className = 'slot-icon'
+  videoIcon.textContent = '🎞'
+  const videoPreview = document.createElement('video')
+  videoPreview.className = 'preview'
+  videoPreview.muted = true
+  videoPreview.playsInline = true
+  videoPreview.preload = 'metadata'
+  const videoLabel = document.createElement('div')
+  videoLabel.className = 'slot-label'
+  videoLabel.textContent = 'Video (5–10 sn)'
+  const videoHint = document.createElement('div')
+  videoHint.className = 'slot-hint'
+  videoHint.textContent = 'İsteğe bağlı · başı sağdan sola yavaşça çevirin · MP4/MOV'
+  const videoWarnings = document.createElement('div')
+  videoWarnings.className = 'slot-warnings'
+  const videoClear = document.createElement('button')
+  videoClear.type = 'button'
+  videoClear.className = 'slot-clear'
+  videoClear.title = 'Videoyu kaldır'
+  videoClear.textContent = '×'
+  videoClear.addEventListener('click', e => { e.stopPropagation(); clearVideo() })
+  const videoInput = document.createElement('input')
+  videoInput.type = 'file'
+  videoInput.accept = VIDEO_ACCEPT
+  videoInput.style.display = 'none'
+  videoCard.append(videoIcon, videoPreview, videoLabel, videoHint, videoWarnings, videoClear, videoInput)
+  videoCard.addEventListener('click', () => videoInput.click())
+  videoCard.addEventListener('dragover', e => { e.preventDefault(); videoCard.classList.add('drag-over') })
+  videoCard.addEventListener('dragleave', () => videoCard.classList.remove('drag-over'))
+  videoCard.addEventListener('drop', e => {
+    e.preventDefault()
+    videoCard.classList.remove('drag-over')
+    const file = e.dataTransfer.files[0]
+    if (file) handleVideo(file)
+  })
+  videoInput.addEventListener('change', () => {
+    if (videoInput.files[0]) handleVideo(videoInput.files[0])
+    videoInput.value = ''
+  })
+  videoRow.appendChild(videoCard)
+  filesPanel.append(videoHeading, videoRow)
+
+  function clearVideo() {
+    videoSeq += 1
+    videoFile = null
+    videoCard.classList.remove('filled')
+    if (videoPreview.src) URL.revokeObjectURL(videoPreview.src)
+    videoPreview.removeAttribute('src')
+    videoPreview.load()
+    videoWarnings.innerHTML = ''
+    updateBtn()
+  }
+
+  async function handleVideo(file) {
+    clearVideo()
+    const seq = videoSeq
+    if (file.size > VIDEO_MAX_BYTES) {
+      addWarn(videoWarnings, 'Video çok büyük (en fazla 300 MB). Daha kısa bir video seçin.')
+      return
+    }
+    // Kapsayıcıyı imzasından tanı: MP4/MOV dosyalarında 4–8. baytlar "ftyp" olur.
+    let sig = ''
+    try {
+      const head = new Uint8Array(await file.slice(4, 8).arrayBuffer())
+      sig = String.fromCharCode(...head)
+    } catch { /* okunamazsa aşağıda reddedilir */ }
+    if (seq !== videoSeq) return
+    if (sig !== 'ftyp') {
+      addWarn(videoWarnings, 'Bu video biçimi okunamıyor. Lütfen MP4 veya MOV yükleyin.')
+      return
+    }
+    videoFile = file
+    videoCard.classList.add('filled')
+    updateBtn()
+    videoPreview.src = URL.createObjectURL(file)
+    videoPreview.onloadedmetadata = () => {
+      if (seq !== videoSeq) return
+      const sec = videoPreview.duration
+      if (!Number.isFinite(sec)) {
+        addWarn(videoWarnings, 'Video eklendi', true)
+      } else if (sec < VIDEO_SECONDS[0] || sec > VIDEO_SECONDS[1]) {
+        addWarn(videoWarnings, `Video ${sec.toFixed(1)} sn. Önerilen süre 5–10 sn; yine de kullanılacak.`)
+      } else {
+        addWarn(videoWarnings, `Video eklendi (${sec.toFixed(1)} sn)`, true)
+      }
+      try { videoPreview.currentTime = Math.min(sec / 2, 1) } catch { /* önizleme karesi */ }
+    }
+    videoPreview.onerror = () => {
+      if (seq !== videoSeq) return
+      addWarn(videoWarnings, 'Önizleme gösterilemiyor; video yine de sunucuya gönderilecek.')
+    }
+  }
+
   // Face ID kamera tarama paneli
   const faceId = buildFaceIdCapture({
     onCapture: (slotId, file, checkData) => {
@@ -360,14 +480,29 @@ export function buildUploadScreen(onReady) {
     },
     onResetAll: () => {
       ALL_SLOTS.forEach(s => clearSlot(s.id))
+      clearVideo()
     },
   })
 
-  function setMode(mode) {
+  function setMode(next) {
+    mode = next
     const isCam = mode === 'camera'
-    tabFiles.classList.toggle('active', !isCam)
+    const isVideo = mode === 'video'
+    tabFiles.classList.toggle('active', mode === 'files')
     tabCam.classList.toggle('active', isCam)
+    tabVideo.classList.toggle('active', isVideo)
     filesPanel.classList.toggle('hidden', isCam)
+    // Yalnız video modunda fotoğraf alanları gizlenir; zorunlu açılar videodan seçilir.
+    for (const el of [slotRow, optHeading, optRow]) el.style.display = isVideo ? 'none' : ''
+    videoHeading.textContent = isVideo
+      ? 'Yalnız video: düz bakarak başlayın, başı yavaşça önce bir yana sonra diğer yana tam profile kadar çevirin'
+      : 'İsteğe bağlı kısa video'
+    videoLabel.textContent = isVideo ? 'Video (5–15 sn)' : 'Video (5–10 sn)'
+    videoHint.textContent = isVideo
+      ? 'Zorunlu · ön, sağ ve sol çapraz kareler videodan seçilir · MP4/MOV'
+      : 'İsteğe bağlı · başı sağdan sola yavaşça çevirin · MP4/MOV'
+    videoCard.classList.toggle('optional', !isVideo)
+    updateBtn()
     if (isCam) {
       const validIds = ALL_SLOTS.filter(s => fileMap[s.id] && stateMap[s.id] === 'ok').map(s => s.id)
       const previews = Object.fromEntries(
@@ -382,6 +517,7 @@ export function buildUploadScreen(onReady) {
 
   tabFiles.addEventListener('click', () => setMode('files'))
   tabCam.addEventListener('click', () => setMode('camera'))
+  tabVideo.addEventListener('click', () => setMode('video'))
 
   const btn = document.createElement('button')
   btn.id = 'reconstruct-btn'
@@ -410,8 +546,7 @@ export function buildUploadScreen(onReady) {
   closeBtn.textContent = 'Geri Dön'
   closeBtn.addEventListener('click', () => {
     overlay.classList.remove('visible')
-    setMode('files')
-    updateBtn()
+    setMode(mode === 'video' ? 'video' : 'files')
   })
   overlay.append(spinner, stepEl, timeEl, warnEl, closeBtn)
   document.body.appendChild(overlay)
@@ -449,6 +584,11 @@ export function buildUploadScreen(onReady) {
   }
 
   function updateBtn() {
+    if (mode === 'video') {
+      btn.classList.toggle('ready', Boolean(videoFile))
+      poseWarning.textContent = videoFile ? '' : 'Model için bir video yükleyin.'
+      return
+    }
     const reqFilled = REQUIRED_SLOTS.every(s => fileMap[s.id])
     if (!reqFilled) {
       btn.classList.remove('ready')
@@ -611,13 +751,20 @@ export function buildUploadScreen(onReady) {
 
     try {
       const fd = new FormData()
-      REQUIRED_SLOTS.forEach(s => fd.append(s.id, fileMap[s.id]))
-      OPTIONAL_SLOTS.forEach(s => {
-        if (fileMap[s.id] && stateMap[s.id] !== 'invalid') {
-          fd.append(s.id, fileMap[s.id])
-        }
-      })
-      stepEl.textContent = 'Model oluşturuluyor…'
+      if (mode === 'video') {
+        fd.append('video', videoFile)
+      } else {
+        REQUIRED_SLOTS.forEach(s => fd.append(s.id, fileMap[s.id]))
+        OPTIONAL_SLOTS.forEach(s => {
+          if (fileMap[s.id] && stateMap[s.id] !== 'invalid') {
+            fd.append(s.id, fileMap[s.id])
+          }
+        })
+        if (videoFile) fd.append('video', videoFile)
+      }
+      stepEl.textContent = mode === 'video'
+        ? 'Videodan açılar seçiliyor, model oluşturuluyor…'
+        : videoFile ? 'Model oluşturuluyor (video dahil)…' : 'Model oluşturuluyor…'
 
       const res = await fetch('/api/reconstruct', { method: 'POST', body: fd })
       clearInterval(timer)

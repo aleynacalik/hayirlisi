@@ -274,6 +274,23 @@ class Reconstructor:
                                     f"{SLOT_NAMES[new]} olarak kullanıldı.")
             images = {mapping.get(view, view): image for view, image in images.items()}
             observations = {mapping.get(view, view): det for view, det in observations.items()}
+            video_only = video is not None and not observations
+            if video_only:
+                # Yalnız video modu: zorunlu üç açıyı videodan seç.
+                from server.video import select_video_slots
+
+                slots = select_video_slots(video, self.detector, self.fitter)
+                if "front" not in slots:
+                    raise BadPhoto("Videoda kameraya düz bakan net bir kare bulunamadı. "
+                                   "Videoya düz bakarak başlayın, iyi ışıkta ve yavaşça çekin.")
+                for view in ("right45", "left45"):
+                    if view not in slots:
+                        warnings.append(f"Videoda net bir {SLOT_NAMES[view]} açı bulunamadı; "
+                                        "başı her iki yana da yaklaşık 45° ve daha fazla çevirin.")
+                for view, (image, detection) in slots.items():
+                    images[view] = image
+                    observations[view] = detection
+                video.seek(0)
             if video is not None:
                 from server.video import select_video_views
 
@@ -281,7 +298,7 @@ class Reconstructor:
                 for view, (image, detection) in selected.items():
                     images[view] = image
                     observations[view] = detection
-                if not selected:
+                if not selected and not video_only:
                     warnings.append("Videodan ek bir net açı seçilemedi. Fotoğraflar kullanıldı.")
             checked = perf_counter() - started
             try:
