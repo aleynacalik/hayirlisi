@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from geometry.contour import front_silhouette_region, widen_face, width_ratios
 from geometry.subdivide import loop_subdivide, vertex_parents
 from texture.ears_hair import (ear_texel_weight, ear_vertex_mask, estimate_hair_thickness, fix_ear_texture,
                                hair_weights, inflate_hair, inpaint_lower_face)
@@ -301,8 +302,10 @@ class Reconstructor:
         self.tshirt = TShirtOverlay.build(self.atlas, self.faces, canon_verts)
         # Kulak kepçesi köşeleri (FLAME şablonundan bir kez) ve dokudaki karşılığı
         template = self.fitter.flame.template.detach().cpu().numpy()
-        self.ear_texel_w = ear_texel_weight(
-            self.atlas, self.faces, self.flame_idx, ear_vertex_mask(template, self.anchor_ids["nasion"]))
+        ear_vmask = ear_vertex_mask(template, self.anchor_ids["nasion"])
+        self.ear_texel_w = ear_texel_weight(self.atlas, self.faces, self.flame_idx, ear_vmask)
+        # Ön yüz silüetine aday köşeler (kulak ve kafa arkası hariç): yüz çevresi düzeltmesi için
+        self.front_region = front_silhouette_region(template, self.anchor_ids["nasion"], ear_vmask)
 
     def check(self, file, slot):
         from geometry.photo_check import check_photo
@@ -436,6 +439,19 @@ class Reconstructor:
                 )
             else:
                 warnings.append("Burun ince ayarı uygulanamadı. İlk yüz modeli kullanıldı.")
+
+        # Yüz çevresi: oturtma yanak/çene hattında nokta kullanmadığından yüz genişliği ortalamaya çekilir.
+        # Ön fotoğraftaki yüz çevresi genişliğine göre yanak/çene hattını aç (yüz ortası sabit; doku öncesi).
+        try:
+            front_cam = next((c for c in fit.cams if c["view"] == "front"), None)
+            if front_cam is not None and "front" in observations:
+                samples = width_ratios(fit.verts, front_cam, observations["front"]["lm2d"], self.front_region)
+                widened, used = widen_face(fit.verts, fit.verts[self.anchor_ids["nasion"]], samples)
+                if used and np.isfinite(widened).all():
+                    fit.verts = widened
+                print(f"[contour] oranlar={[round(r, 3) for r in used] or 'yok'}", flush=True)
+        except Exception as error:  # noqa: BLE001
+            print(f"[contour] atlandı: {type(error).__name__}", flush=True)
 
         started = perf_counter()
         # Kamerası zayıf hizalanmış isteğe bağlı ek açılar (ör. 90° profil) burun dokusunda çiftleme yapmasın.
