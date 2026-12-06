@@ -23,17 +23,20 @@ def ear_vertex_mask(template_verts, nasion_index):
     """FLAME şablonunda kulak kepçesi köşeleri (bool, FLAME sırası). Topoloji sabit: bir kez hesaplanır.
 
     fill_head'in orana dayalı kulak bölgesi FLAME'de boyun tabanına göre ölçeklendiği için hiçbir köşeye
-    denk gelmiyor; burada kulak nasion'a göre gerçek konumuyla seçilir (şablonda ~470 köşe, iki yan dengeli).
+    denk gelmiyor; burada kulak nasion'a göre gerçek konumuyla seçilir. Yalnız kafatasından dışa çıkan
+    kepçe alınır (kulak hizasında kafatası yanı ~73 mm, kepçe dışı >84 mm); kulağın üstü ve arkasındaki
+    kafa derisi saç olarak kalır.
     """
     V = np.asarray(template_verts, dtype=np.float64)
     n = V[nasion_index]
     dy, dz = V[:, 1] - n[1], V[:, 2] - n[2]
-    return (np.abs(V[:, 0]) > 0.078) & (dy > -0.065) & (dy < 0.015) & (dz < -0.085) & (dz > -0.15)
+    return (np.abs(V[:, 0]) > 0.079) & (dy > -0.06) & (dy < -0.002) & (dz < -0.095) & (dz > -0.13)
 
 
 def fix_ear_texture(texture, visible, verts, faces, atlas, ear_texel_weight, *, max_dist=60.0):
-    """Kulak dokusunu düzeltir: tenden uzak görünür pikselleri eler, elenen ve görünmeyen kulak
-    piksellerini ten rengine boyayıp görünür sayar (fill_head artık onları saçla dolduramaz).
+    """Kulak dokusunu düzeltir: tenden uzak görünür pikselleri eler; elenen ve görünmeyen kulak
+    piksellerini fotoğrafta görünen en yakın (3D) tene benzer kulak piksellerinden tamamlar, hiç yoksa
+    ten rengine boyar ve görünür sayar (fill_head artık onları saçla dolduramaz).
 
     ear_texel_weight: (H, W) 0..1, kulak köşe maskesinin dokuya izdüşümü (ear_texel_weight()).
     -> (doku, görünürlük, {"ear": kulak pikseli, "gated": elenen, "painted": boyanan})
@@ -70,12 +73,57 @@ def fix_ear_texture(texture, visible, verts, faces, atlas, ear_texel_weight, *, 
     paint[np.flatnonzero(seen)[~off]] = False          # tene benzeyen fotoğraf pikselleri kalır
     stats["painted"] = int(paint.sum())
     py, px = sy[paint], sx[paint]
-    # Düz renk yerine hafif doğal ton oynaması (kulak kıvrımı ışıkta düz plastik gibi görünmesin)
-    rng = np.random.default_rng(0)
-    jitter = rng.normal(0.0, 3.0, size=(len(py), 1)).astype(np.float32)
-    tex[py, px] = np.clip(skin[None, :] * 0.96 + jitter, 0, 255).astype(np.uint8)
+    good = np.flatnonzero(seen)[~off]                  # fotoğrafta görünen, tene benzeyen kulak pikselleri
+    if len(good) >= 32:
+        # Görünen kulak dokusunu 3D'de en yakın 8 komşunun ortalamasıyla devam ettir (düz leke olmaz)
+        from scipy.spatial import cKDTree
+        tree = cKDTree(pos[good])
+        _, nn = tree.query(pos[paint], k=min(8, len(good)))
+        src = tex[sy[good], sx[good]].astype(np.float32)
+        fill = src[nn].mean(axis=1) if nn.ndim == 2 else src[nn]
+        # Görünen kısımdan uzaklaştıkça ten rengine yumuşakça yaklaş
+        d, _ = tree.query(pos[paint], k=1)
+        a = np.clip(d / 0.015, 0.0, 1.0)[:, None]
+        fill = fill * (1.0 - a) + skin[None, :] * 0.96 * a
+    else:
+        fill = np.repeat(skin[None, :] * 0.96, len(py), axis=0)
+    tex[py, px] = np.clip(fill, 0, 255).astype(np.uint8)
     vis[py, px] = True
     return tex, vis, stats
+
+
+def inpaint_lower_face(texture, visible, verts, faces, atlas, y_cut, *, k=8, max_src=200_000):
+    """Burnun altındaki ön yüzde (çene, çene altı, dudak çevresi) hiçbir fotoğrafta görünmeyen pikselleri
+    3D'de en yakın görünen piksellerin ortalamasıyla doldurur ve görünür sayar.
+
+    blend_textures görünmeyen pikseli düz ten rengiyle başlatır, fill_head ön-alt yüze dokunmaz;
+    sakallı çene altında bu düz bir leke olarak görünür. y_cut: bu yüksekliğin altı (metre, kanonik).
+    -> (doku, görünürlük, doldurulan piksel sayısı)
+    """
+    tex = np.asarray(texture).copy()
+    vis = np.asarray(visible, dtype=bool).copy()
+    sy, sx = np.nonzero(atlas.triangle >= 0)
+    if not len(sy) or not vis.any():
+        return tex, vis, 0
+    verts = np.asarray(verts, dtype=np.float32)
+    corners = np.asarray(faces)[atlas.triangle[sy, sx]]
+    pos = (atlas.barycentric[sy, sx, :, None] * verts[corners]).sum(axis=1)
+    z_mid = 0.5 * (float(verts[:, 2].min()) + float(verts[:, 2].max()))
+    region = (pos[:, 1] < y_cut) & (pos[:, 2] > z_mid)
+    vis_s = vis[sy, sx]
+    src = np.flatnonzero(region & vis_s)
+    dst = np.flatnonzero(region & ~vis_s)
+    if len(src) < 64 or not len(dst):
+        return tex, vis, 0
+    if len(src) > max_src:
+        src = src[np.random.default_rng(0).choice(len(src), max_src, replace=False)]
+    from scipy.spatial import cKDTree
+    _, nn = cKDTree(pos[src]).query(pos[dst], k=min(k, len(src)))
+    cols = tex[sy[src], sx[src]].astype(np.float32)
+    fill = cols[nn].mean(axis=1) if nn.ndim == 2 else cols[nn]
+    tex[sy[dst], sx[dst]] = np.clip(fill, 0, 255).astype(np.uint8)
+    vis[sy[dst], sx[dst]] = True
+    return tex, vis, int(len(dst))
 
 
 def ear_texel_weight(atlas, faces, flame_idx, ear_vmask):

@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 from texture.ears_hair import (ear_texel_weight, ear_vertex_mask, estimate_hair_thickness, fix_ear_texture,
-                                hair_top_row)
+                                hair_top_row, inpaint_lower_face)
 from texture.project import TexelMap
 
 SKIN = (200, 150, 120)
@@ -55,6 +55,27 @@ class EarFixTests(unittest.TestCase):
         V = np.array([[0, 0, 0], [0.085, -0.02, -0.11], [-0.085, -0.02, -0.11], [0.05, -0.02, -0.11],
                       [0.085, 0.05, -0.11]], np.float64)
         np.testing.assert_array_equal(ear_vertex_mask(V, 0), [False, True, True, False, False])
+
+
+class LowerFaceInpaintTests(unittest.TestCase):
+    def test_unseen_chin_takes_nearby_beard_colour(self):
+        verts, faces = synthetic_head()
+        # Yüz üçgenini çene altına taşı (y < y_cut, önde)
+        verts = verts.copy()
+        verts[8:11, 1] -= 0.08
+        tri = np.full((20, 20), -1, np.int64)
+        tri[:, :] = 0
+        atlas = TexelMap(tri, np.full((20, 20, 3), 1 / 3, np.float32))
+        atlas.barycentric[:, :, :] = np.linspace(0, 1, 20)[None, :, None] * [1, 0, 0] +             np.linspace(1, 0, 20)[None, :, None] * [0, 1, 0]
+        tex = np.full((20, 20, 3), 200, np.uint8)            # görünmeyen: düz ten (eski davranış)
+        tex[:, :10] = (60, 45, 40)                            # görünen sakal
+        vis = np.zeros((20, 20), bool)
+        vis[:, :10] = True
+        out, vis2, n = inpaint_lower_face(tex, vis, verts, faces, atlas, y_cut=-0.03)
+        self.assertEqual(n, 20 * 10)
+        self.assertTrue(vis2.all())
+        self.assertLess(np.abs(out[:, 10:].astype(int) - [60, 45, 40]).max(), 2)   # sakal rengi devam eder
+        np.testing.assert_array_equal(out[:, :10], tex[:, :10])
 
 
 class HairThicknessTests(unittest.TestCase):

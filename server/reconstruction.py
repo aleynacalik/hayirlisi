@@ -14,7 +14,7 @@ from PIL import Image
 
 from geometry.subdivide import loop_subdivide, vertex_parents
 from texture.ears_hair import (ear_texel_weight, ear_vertex_mask, estimate_hair_thickness, fix_ear_texture,
-                               hair_weights, inflate_hair)
+                               hair_weights, inflate_hair, inpaint_lower_face)
 from texture.fill_head import fill_head
 from texture.glb import compute_normals, read_glb, write_glb
 from texture.make_flame_template import build_template
@@ -461,6 +461,10 @@ class Reconstructor:
         texture, visible, ear_stats = fix_ear_texture(
             texture, visible, verts, self.faces, self.atlas, self.ear_texel_w)
         print(f"[ear] piksel={ear_stats['ear']} elenen={ear_stats['gated']} boyanan={ear_stats['painted']}", flush=True)
+        # Çene altı vb. hiçbir fotoğrafta görünmeyen ön-alt yüz: düz ten lekesi yerine yakın sakal/ten dokusu
+        texture, visible, n_low = inpaint_lower_face(
+            texture, visible, verts, self.faces, self.atlas, float(fit.verts[self.anchor_ids["subnasale"], 1]))
+        print(f"[lowerface] doldurulan={n_low}", flush=True)
         # Fotoğrafta görünmeyen kafa tepesi, arkası ve enseyi 3D saç dokusuyla yumuşakça tamamla.
         texture = fill_head(texture, visible, verts=verts, faces=self.faces, atlas=self.atlas)
         # Kalıp modelin boyun altı ve omuz kısmına her örnekte sabit siyah bisiklet yaka tişört giydir.
