@@ -302,10 +302,15 @@ class Reconstructor:
                     warnings.append("Videodan ek bir net açı seçilemedi. Fotoğraflar kullanıldı.")
             checked = perf_counter() - started
             try:
-                # 90° tam yan profil fotoğrafları genel yüz şeklini (beta/psi) bozmaması için önce
-                # temel açılarla kafayı oturt, ardından yan profil kameralarını sabit kafaya hizala.
-                profile_views = [v for v in ("right90", "left90") if v in observations]
-                core_obs = {v: d for v, d in observations.items() if v not in ("right90", "left90")}
+                # 90° tam yan profil fotoğrafları ve aşırı yan (≥70°) video kareleri genel yüz şeklini
+                # (beta/psi) bozmaması için önce temel açılarla kafayı oturt, ardından onları sabit kafaya hizala.
+                profile_views = [
+                    v for v, det in observations.items()
+                    if v in ("right90", "left90")
+                    or (v.startswith("video_") and abs(self.yaw(det)) >= 70.0)
+                ]
+                profile_set = set(profile_views)
+                core_obs = {v: d for v, d in observations.items() if v not in profile_set}
                 fit = self.fitter.fit_observations(core_obs, images)
                 for pv in profile_views:
                     cam_p, rep_p = self.fitter.fit_camera_for_view(fit.verts, pv, observations[pv])
