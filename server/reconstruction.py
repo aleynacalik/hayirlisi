@@ -13,6 +13,7 @@ from PIL import Image
 
 from geometry.segment import SEGMENTER_PATH, Segmenter
 from geometry.subdivide import loop_subdivide, vertex_parents
+from texture.ears import ear_texel_weight, ear_vertex_mask, fix_ear_texture
 from texture.fill_head import fill_head
 from texture.glb import read_glb, write_glb
 from texture.make_flame_template import build_template
@@ -255,6 +256,10 @@ class Reconstructor:
             self.atlas = TexelMap(data["triangle"], data["barycentric"])
         canon_verts = self.fitter.flame.template.detach().cpu().numpy().astype(np.float32)[self.flame_idx]
         self.tshirt = TShirtOverlay.build(self.atlas, self.faces, canon_verts)
+        # Kulak kepçesi köşeleri (FLAME şablonundan bir kez) ve dokudaki karşılığı
+        template = self.fitter.flame.template.detach().cpu().numpy()
+        self.ear_texel_w = ear_texel_weight(
+            self.atlas, self.faces, self.flame_idx, ear_vertex_mask(template, self.anchor_ids["nasion"]))
 
     def check(self, file, slot):
         from geometry.photo_check import check_photo
@@ -410,6 +415,15 @@ class Reconstructor:
         )
         if not visible.any():
             raise BadPhoto("Fotoğraflar modele yansıtılamadı. Yüzü kadrajın ortasına alıp tekrar deneyin.")
+        # Kulak: saç/duvar düşen pikselleri ele; elenen ve görünmeyen kulağı (saç rengiyle dolmasın diye)
+        # görünen en yakın kulak dokusundan ya da ten renginden tamamla. Hata olursa doku olduğu gibi kalır.
+        try:
+            texture, visible, ear_stats = fix_ear_texture(
+                texture, visible, verts, self.faces, self.atlas, self.ear_texel_w)
+            print(f"[ear] piksel={ear_stats['ear']} elenen={ear_stats['gated']} tamamlanan={ear_stats['painted']}",
+                  flush=True)
+        except Exception as error:  # noqa: BLE001
+            print(f"[ear] atlandı: {type(error).__name__}", flush=True)
         # Fotoğrafta görünmeyen kafa tepesi, arkası ve enseyi 3D saç dokusuyla yumuşakça tamamla.
         texture = fill_head(texture, visible, verts=verts, faces=self.faces, atlas=self.atlas)
         # Kalıp modelin boyun altı ve omuz kısmına her örnekte sabit siyah bisiklet yaka tişört giydir.

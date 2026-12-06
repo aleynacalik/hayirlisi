@@ -1,0 +1,59 @@
+"""Kulak dokusu düzeltmesi: yapay geometri ve desenle (gerçek yüz yok)."""
+import unittest
+
+import numpy as np
+
+from texture.ears import ear_texel_weight, ear_vertex_mask, fix_ear_texture
+from texture.project import TexelMap
+
+SKIN = (200, 150, 120)
+
+
+def synthetic_head():
+    """Kutu biçimli kafa: köşeler + yüz ortası ve kulak üçgenleri (metre)."""
+    corners = [(x, y, z) for x in (-0.08, 0.08) for y in (-0.12, 0.12) for z in (-0.10, 0.10)]
+    face = [(-0.02, 0.0, 0.10), (0.02, 0.0, 0.10), (0.0, 0.03, 0.10)]          # yüz ortası (ten örneği)
+    ear = [(0.079, -0.01, -0.05), (0.079, 0.01, -0.05), (0.079, 0.0, -0.04)]   # kulak kepçesi
+    verts = np.array(corners + face + ear, np.float32)
+    faces = np.array([[8, 9, 10], [11, 12, 13]])
+    return verts, faces
+
+
+class EarFixTests(unittest.TestCase):
+    def setUp(self):
+        self.verts, self.faces = synthetic_head()
+        h, w = 40, 40
+        tri = np.full((h, w), -1, np.int64)
+        tri[:, :20] = 0                       # sol yarı: yüz
+        tri[:, 20:] = 1                       # sağ yarı: kulak
+        self.atlas = TexelMap(tri, np.full((h, w, 3), 1 / 3, np.float32))
+        ear_v = np.zeros(len(self.verts), bool)
+        ear_v[11:14] = True
+        self.ear_w = ear_texel_weight(self.atlas, self.faces, np.arange(len(self.verts)), ear_v)
+
+    def test_off_skin_and_unseen_ear_texels_become_skin(self):
+        tex = np.zeros((40, 40, 3), np.uint8)
+        tex[:, :] = SKIN
+        tex[:10, 20:] = (25, 20, 20)          # saç gibi koyu
+        tex[10:20, 20:] = (235, 235, 232)     # duvar gibi açık
+        vis = np.ones((40, 40), bool)
+        vis[30:, 20:] = False                 # fotoğrafta hiç görünmeyen kulak
+        out, vis2, stats = fix_ear_texture(tex, vis, self.verts, self.faces, self.atlas, self.ear_w)
+        self.assertEqual(stats["ear"], 40 * 20)
+        self.assertEqual(stats["gated"], 20 * 20)
+        self.assertEqual(stats["painted"], 20 * 20 + 10 * 20)
+        self.assertTrue(vis2.all())                                   # boyananlar görünür sayılır
+        ear_px = out[:, 20:].reshape(-1, 3).astype(float)
+        self.assertLess(np.abs(ear_px - np.array(SKIN) * 0.96).max(), 16)   # kulak tamamen ten tonunda
+        np.testing.assert_array_equal(out[:, :20], tex[:, :20])       # yüz hiç değişmez
+        np.testing.assert_array_equal(out[20:30, 20:], tex[20:30, 20:])  # tene benzeyen foto pikseli kalır
+
+    def test_template_ear_mask_is_symmetric_and_lateral(self):
+        # Yapay "kafa": nasion önde, iki yanda kulak noktaları
+        V = np.array([[0, 0, 0], [0.085, -0.02, -0.11], [-0.085, -0.02, -0.11], [0.05, -0.02, -0.11],
+                      [0.085, 0.05, -0.11]], np.float64)
+        np.testing.assert_array_equal(ear_vertex_mask(V, 0), [False, True, True, False, False])
+
+
+if __name__ == "__main__":
+    unittest.main()
