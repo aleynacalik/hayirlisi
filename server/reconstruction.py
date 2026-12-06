@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from geometry.contour import front_silhouette_region, width_ratios
-from geometry.silhouette import (deform_weights, fit_ears_lateral, fit_silhouettes, iou, jaw_region, jaw_weights,
+from geometry.silhouette import (deform_caps, deform_weights, fit_ears_lateral, fit_silhouettes, iou, jaw_region, jaw_weights,
                                  model_mask, prepare_views)
 from geometry.subdivide import loop_subdivide, vertex_parents
 from texture.ears_hair import (ear_texel_weight, ear_vertex_mask, estimate_hair_thickness, fix_ear_texture,
@@ -313,6 +313,7 @@ class Reconstructor:
         self.sil_weights = np.maximum(deform_weights(template, nasion_i, ear_vmask),
                                       jaw_weights(template, nasion_i, ear_vmask))
         self.sil_jaw = jaw_region(template, nasion_i, ear_vmask)    # yalnız ön görünümden düzeltilir
+        self.sil_caps = deform_caps(template, nasion_i)              # kafa arkası en çok 15 mm
         self.ear_vmask = ear_vmask
 
     def check(self, file, slot):
@@ -469,7 +470,8 @@ class Reconstructor:
                 if v["view"] != "front":
                     v["allow"] = ~self.sil_jaw          # çene hattının arkasında giysi: yalnız önden düzelt
             if sil_views:
-                shaped, st = fit_silhouettes(fit.verts, self.fitter.flame.faces, sil_views, self.sil_weights)
+                shaped, st = fit_silhouettes(fit.verts, self.fitter.flame.faces, sil_views, self.sil_weights,
+                                             total_max=self.sil_caps)
                 before, after = np.array(st["iou_before"]), np.array(st["iou_after"])
                 ok = (np.isfinite(shaped).all() and (after >= before - 0.005).all()
                       and after.mean() > before.mean() + 0.002)
@@ -501,7 +503,8 @@ class Reconstructor:
                 names = [v["view"] for v in sil_views]
                 print(f"[silhouette] {'uygulandı' if ok else 'geri alındı'} "
                       f"IoU {dict(zip(names, before.round(3)))} -> {dict(zip(names, after.round(3)))} "
-                      f"ort={st['moved_mm']:.1f}mm en çok={st['max_mm']:.1f}mm atlanan={sil_skipped}", flush=True)
+                      f"ort={st['moved_mm']:.1f}mm en çok={st['max_mm']:.1f}mm "
+                      f"pürüz {st['rough_before']:.2f}->{st['rough_after']:.2f}mm atlanan={sil_skipped}", flush=True)
             else:
                 print(f"[silhouette] uygun açı yok (düz arka plan gerekli) atlanan={sil_skipped}", flush=True)
         except Exception as error:  # noqa: BLE001

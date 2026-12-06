@@ -109,11 +109,22 @@ def deform_weights(template, nasion_index, ear_mask=None):
     above = _smooth(dy, 0.025, 0.045)             # kaşların üstü (alın/saç)
     w = np.maximum.reduce([side, behind, above])
     w *= _smooth(dy, -0.02, 0.015)                 # yalnız kulak ortasının üstü: kafatası + saç
+    # Kafanın arka-alt kısmı: 45° fotoğraflarda arkasında giysi (kapüşon) görünür; yalnız kulak üstü hizası serbest
+    back = _smooth(-dz, 0.10, 0.13)
+    w *= 1.0 - back * (1.0 - _smooth(dy, 0.0, 0.03))
     if ear_mask is not None and np.any(ear_mask):
         from scipy.spatial import cKDTree
         d, _ = cKDTree(V[np.asarray(ear_mask, bool)]).query(V, k=1)
         w *= _smooth(d, 0.015, 0.035)              # kulak ve 1,5–3,5 cm çevresi kilitli
     return np.clip(w, 0.0, 1.0)
+
+
+def deform_caps(template, nasion_index, *, default=0.04, back=0.015):
+    """Köşe başına en çok yer değiştirme (metre). Kafanın arkası yalnız 45° silüetlerinde görünür ve oradaki
+    ölçü kamera derinlik tahminine çok duyarlıdır; gerçek sette 35 mm'ye kadar itilip kutu gibi kafa yaptı."""
+    V = np.asarray(template, float)
+    dz = V[:, 2] - V[nasion_index, 2]
+    return default - (default - back) * _smooth(-dz, 0.11, 0.14)
 
 
 def jaw_region(template, nasion_index, ear_mask=None):
@@ -208,12 +219,21 @@ def _normals(V, faces):
     return vn / np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
 
 
-def fit_silhouettes(verts, faces, views, weights, *, iters=6, rate=0.6, step_max=0.006, total_max=0.04,
-                    smooth_iters=12, row_limits=None):
+def roughness_mm(V, L, mask):
+    """Yüzey topaklanması: köşenin komşu ortalamasından uzaklığı (mm, maskedeki köşelerin ortalaması)."""
+    V = np.asarray(V, float)
+    return float(np.linalg.norm(V - L @ V, axis=1)[mask].mean() * 1000) if np.any(mask) else 0.0
+
+
+def fit_silhouettes(verts, faces, views, weights, *, iters=10, rate=0.6, step_max=0.006, total_max=0.04,
+                    smooth_iters=12, relax=40, row_limits=None):
     """Silüet kenarındaki köşeleri fotoğraf silüetine doğru iter.
 
     views: [{"cam": kamera (işlem çözünürlüğünde), "mask": bool ön plan, "row_max": bu satırın altı yok sayılır}]
-    -> (yeni köşeler, {"iou_before": [...], "iou_after": [...], "moved_mm": ortalama, "max_mm": en çok})
+    relax: kenar değerleri yayıldıktan sonra tüm alana uygulanan serbest yumuşatma turu. Yalnız 3–5 açıdan
+    bakıldığından tek tek kenar köşelerini itmek yüzeyde topak/basamak bırakır; yumuşatma yalnız büyük ölçekli
+    şekil değişimini (kafa genişliği, saç hacmi) bırakır.
+    -> (yeni köşeler, {"iou_before", "iou_after", "moved_mm", "max_mm", "rough_before", "rough_after"})
     """
     V0 = np.asarray(verts, float)
     V = V0.copy()
@@ -273,15 +293,19 @@ def fit_silhouettes(verts, faces, views, weights, *, iters=6, rate=0.6, step_max
         for _ in range(smooth_iters):
             field = L @ field
             field[has] = d[has]
+        for _ in range(relax):
+            field = 0.5 * field + 0.5 * (L @ field)
         step = np.clip(rate * field * w, -step_max, step_max)
-        step = np.clip(total + step, -total_max, total_max) - total
+        step = np.clip(total + step, -np.asarray(total_max), np.asarray(total_max)) - total   # köşe başına sınır olabilir
         total += step
         V = V + N * step[:, None]
     after = ious(V)
     moved = np.abs(total) * 1000
+    free = w > 0.05
     return V.astype(np.float32), {"iou_before": before, "iou_after": after,
-                                   "moved_mm": float(moved[w > 0.05].mean()) if (w > 0.05).any() else 0.0,
-                                   "max_mm": float(moved.max())}
+                                   "moved_mm": float(moved[free].mean()) if free.any() else 0.0,
+                                   "max_mm": float(moved.max()),
+                                   "rough_before": roughness_mm(V0, L, free), "rough_after": roughness_mm(V, L, free)}
 
 
 def prepare_views(cams, images, observations, chin_index=152, nose_index=1):
