@@ -247,8 +247,13 @@ def _fill_head_3d(
     ay, ax = uy[apply_mask], ux[apply_mask]
     apos = upos[apply_mask]
 
-    # Doğal kafa saçı + eğrisel ense saç çizgisi + dar kulak koruması (tüm FLAME kafaları için oransal)
-    # Arkada ense ortasında y ≈ 0.37, kulak arkasına doğru hafif kıvrımlı (0.33)
+    # Doğal kafa saçı + eğrisel ense saç çizgisi + gerçek kafa-bazlı kulak koruması (omuz genişliği hariç!)
+    head_v = (verts[:, 1] - y_min) / y_span > 0.45
+    x_head = max(abs(float(verts[head_v, 0].min())), abs(float(verts[head_v, 0].max())), 1e-4) if head_v.any() else x_half
+    x_hrel = np.clip(np.abs(apos[:, 0]) / x_head, 0.0, 1.2)
+    y_rel = (apos[:, 1] - y_min) / y_span
+    z_rel = (apos[:, 2] - z_min) / z_span
+
     x_rel = np.clip(np.abs(apos[:, 0]) / x_half, 0.0, 1.0)
     nape_y = y_min + (0.37 - 0.04 * (x_rel ** 2)) * y_span
 
@@ -257,14 +262,11 @@ def _fill_head_3d(
     above_nape = _smoothstep(apos[:, 1], nape_y - 0.04 * y_span, nape_y + 0.05 * y_span)
     hair_w = np.clip(np.maximum(crown_w, back_w * above_nape), 0.0, 1.0).astype(np.float32)
 
-    # Yalnız gerçekten dışa taşan kulak kepçesi (|x| > 0.86) korunur; kulak arkası kafatası saç kalır.
-    ear_x = _smoothstep(x_rel, 0.86, 0.94)
-    ear_y = _smoothstep(apos[:, 1], y_min + 0.38 * y_span, y_min + 0.44 * y_span) * (
-        1.0 - _smoothstep(apos[:, 1], y_min + 0.56 * y_span, y_min + 0.62 * y_span)
-    )
-    ear_z = _smoothstep(apos[:, 2], z_mid - 0.06 * z_span, z_mid + 0.01 * z_span) * (
-        1.0 - _smoothstep(apos[:, 2], z_mid + 0.08 * z_span, z_mid + 0.15 * z_span)
-    )
+    # Gerçek FLAME kulak kepçesi ve iç kulak çukuru (x_hrel>=0.76, y_rel 0.46..0.68, z_rel 0.345..0.485)
+    # hiçbir zaman saç rengiyle boyanmaz.
+    ear_x = _smoothstep(x_hrel, 0.75, 0.83)
+    ear_y = _smoothstep(y_rel, 0.455, 0.495) * (1.0 - _smoothstep(y_rel, 0.655, 0.695))
+    ear_z = _smoothstep(z_rel, 0.335, 0.365) * (1.0 - _smoothstep(z_rel, 0.465, 0.505))
     ear_protect = np.clip(ear_x * ear_y * ear_z, 0.0, 1.0).astype(np.float32)
     hair_w = hair_w * (1.0 - ear_protect)
 

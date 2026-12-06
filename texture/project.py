@@ -101,6 +101,8 @@ def _visible_samples(
     depth_tolerance,
     mask=None,
     min_facing: float = 0.30,
+    face_mask=None,
+    ear_texels=None,
 ):
     image = np.asarray(image)
     rotation = np.asarray(rotation, dtype=np.float32)
@@ -128,6 +130,12 @@ def _visible_samples(
             mask_feather = (t * t * (3.0 - 2.0 * t)).reshape(-1)
         mask = mask_arr.reshape(-1)
 
+    face_flat = None
+    if face_mask is not None and ear_texels is not None:
+        fm = np.asarray(face_mask, dtype=bool)
+        if fm.shape == (height, width):
+            face_flat = fm.reshape(-1)
+
     camera = verts @ rotation.T
     pixels = camera[:, :2] * np.array([scale, -scale], dtype=np.float32) + offset
     facing = normals @ rotation[2]
@@ -143,6 +151,10 @@ def _visible_samples(
         keep = (points[:, 3] > min_f) & (points[:, 2] <= depth[image_index] + depth_tolerance)
         if mask is not None:
             keep &= mask[image_index]
+        # 3B kulak bölgesine fotoğrafın saç/arka plan pikselleri asla bulaşmasın (yalnız yüz-ten sınıfı kabul)
+        if face_flat is not None:
+            on_ear = ear_texels[y, x]
+            keep &= (~on_ear) | face_flat[image_index]
         # n·v = min_facing sınırında sıfırdan yumuşakça başla -> görünümler arası keskin dikiş oluşmaz
         eff_facing = np.clip((points[keep, 3] - min_f) * inv_span, 0.0, 1.0)
         if mask_feather is not None:
@@ -242,7 +254,7 @@ def _finish_atlas(texture, seen, surface):
     return filled
 
 
-def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, flame_idx=None):
+def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, flame_idx=None, face_masks=None):
     """FitResult kameralarıyla yüz renklerini görünürlük, maske ve bakış açısına göre harmanlar."""
     verts = np.asarray(verts, dtype=np.float32)
     faces = np.asarray(faces)
@@ -252,9 +264,10 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
     front = None
     front_weight = None
 
-    # Kulak bölgesi tespiti (gerçek FLAME kafası): profil fotoğrafı varsa kulağı yalnız o profilden al
+    # Gerçek FLAME kafa-bazlı 3B kulak maskesi (omuz genişliği hariç, iç kulak çukuru + dış kepçe dahil)
     ear_pos_mask = None
     ear_neg_mask = None
+    ear_any_mask = None
     has_prof_pos = False
     has_prof_neg = False
     surface = atlas.triangle >= 0
@@ -263,21 +276,24 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
         z_min, z_max = float(verts[:, 2].min()), float(verts[:, 2].max())
         y_span = max(y_max - y_min, 1e-6)
         z_span = max(z_max - z_min, 1e-6)
-        z_mid = z_min + 0.48 * z_span
-        x_half = max(abs(float(verts[:, 0].min())), abs(float(verts[:, 0].max())), 1e-6)
+        head_v = (verts[:, 1] - y_min) / y_span > 0.45
+        if head_v.any():
+            x_head = max(abs(float(verts[head_v, 0].min())), abs(float(verts[head_v, 0].max())), 1e-6)
+        else:
+            x_head = max(abs(float(verts[:, 0].min())), abs(float(verts[:, 0].max())), 1e-6)
         sy_e, sx_e = np.nonzero(surface)
         sc_e = faces[atlas.triangle[sy_e, sx_e]]
         p_e = (atlas.barycentric[sy_e, sx_e, :, None] * verts[sc_e]).sum(axis=1)
-        ear_band = (
-            (p_e[:, 1] >= y_min + 0.36 * y_span) & (p_e[:, 1] <= y_min + 0.64 * y_span)
-            & (p_e[:, 2] >= z_mid - 0.10 * z_span) & (p_e[:, 2] <= z_mid + 0.16 * z_span)
-        )
+        y_rel = (p_e[:, 1] - y_min) / y_span
+        z_rel = (p_e[:, 2] - z_min) / z_span
+        ear_band = (y_rel >= 0.47) & (y_rel <= 0.67) & (z_rel >= 0.348) & (z_rel <= 0.478)
         ear_pos_mask = np.zeros(atlas.triangle.shape, dtype=bool)
         ear_neg_mask = np.zeros(atlas.triangle.shape, dtype=bool)
-        pos_sel = ear_band & (p_e[:, 0] >= 0.78 * x_half)
-        neg_sel = ear_band & (p_e[:, 0] <= -0.78 * x_half)
+        pos_sel = ear_band & (p_e[:, 0] >= 0.77 * x_head)
+        neg_sel = ear_band & (p_e[:, 0] <= -0.77 * x_head)
         ear_pos_mask[sy_e[pos_sel], sx_e[pos_sel]] = True
         ear_neg_mask[sy_e[neg_sel], sx_e[neg_sel]] = True
+        ear_any_mask = ear_pos_mask | ear_neg_mask
         for cam in cameras:
             rx = float(np.asarray(cam["R"])[2, 0])
             if rx >= 0.85:
@@ -289,15 +305,16 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
         view = camera["view"]
         colors = np.zeros(color_sum.shape, dtype=np.uint8)
         weight = np.zeros_like(weight_sum)
+        fmask = face_masks.get(view) if face_masks else None
         for y, x, rgb, facing in _visible_samples(
             verts, faces, atlas, normals, images[view], rotation=camera["R"],
             scale=camera["s"], offset=camera["t"][:2], depth_tolerance=0.0025, mask=masks[view],
-            min_facing=0.30,
+            min_facing=0.30, face_mask=fmask, ear_texels=ear_any_mask,
         ):
             colors[y, x] = rgb
             weight[y, x] = np.clip(facing, 0, 1) ** 3
 
-        # Kulak kuralı: o tarafın profil fotoğrafı varsa kulağa ön/çapraz fotoğrafı bulaştırma
+        # Kulak kuralı: o tarafın 90° profil fotoğrafı varsa kulağa ön/çapraz fotoğrafı bulaştırma
         if ear_pos_mask is not None:
             rx = float(np.asarray(camera["R"])[2, 0])
             if has_prof_pos and rx < 0.85:
@@ -313,6 +330,7 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
         if view == "front":
             front, front_weight = colors, weight
         elif front is not None:
+            # Kafa arkası (back) fotoğrafı ön yüzle örtüşmediği için _match_overlap'tan güvenle geçer
             colors = _match_overlap(colors, front, (weight > 0.1) & (front_weight > 0.1))
         color_sum += colors * weight[:, :, None]
         weight_sum += weight
@@ -340,6 +358,35 @@ def blend_textures(verts, faces, atlas: TexelMap, cameras, images, masks, *, fla
         t = np.clip((0.64 - np.abs(lateral) / half_width) / 0.24, 0, 1)
         alpha = (t*t*(3-2*t) * np.clip(front_weight[y, x] / 0.18, 0, 1))[:, None]
         texture[y, x] = np.rint(front[y, x]*alpha + texture[y, x]*(1-alpha)).astype(np.uint8)
+
+    # Kulak tamamlama: fotoğrafta saç/sıyırma nedeniyle reddedilen kulak dış kenarı veya iç kulak çukuru
+    # siyah saçla dolmak yerine kulağın kendi temiz ten tonuyla yumuşakça tamamlanır.
+    if ear_any_mask is not None and visible.any():
+        for em in (ear_pos_mask, ear_neg_mask):
+            ear_missing = em & (~visible)
+            if not ear_missing.any():
+                continue
+            ear_known = em & visible
+            if ear_known.sum() >= 32:
+                ey, ex = np.nonzero(em)
+                y0, y1 = max(0, int(ey.min()) - 4), min(texture.shape[0], int(ey.max()) + 5)
+                x0, x1 = max(0, int(ex.min()) - 4), min(texture.shape[1], int(ex.max()) + 5)
+                sl = np.s_[y0:y1, x0:x1]
+                sub_known = ear_known[sl]
+                sub_miss = ear_missing[sl]
+                dist_e, near_e = distance_transform_edt(~sub_known, return_indices=True)
+                ear_skin_med = np.median(texture[ear_known].astype(np.float32), axis=0)
+                nearest_rgb = texture[sl][near_e[0], near_e[1]].astype(np.float32)
+                # Yakında gerçek kulak rengini koru, uzaklaştıkça kulağın kendi medyan ten tonuna yumuşakça erit
+                t_e = np.clip(dist_e / 18.0, 0.0, 1.0)
+                t_e = (t_e * t_e * (3.0 - 2.0 * t_e))[:, :, None]
+                blended_ear = nearest_rgb * (1.0 - t_e) + ear_skin_med[None, None, :] * t_e
+                texture[sl][sub_miss] = np.rint(np.clip(blended_ear[sub_miss], 0, 255)).astype(np.uint8)
+                visible[ear_missing] = True
+            else:
+                texture[ear_missing] = np.rint(np.clip(skin_fill * 0.94, 0, 255)).astype(np.uint8)
+                visible[ear_missing] = True
+
     if visible.any():
         visible = _finish_atlas(texture, visible, surface)
     return texture, visible
