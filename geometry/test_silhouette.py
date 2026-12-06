@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from geometry.silhouette import fit_silhouettes, foreground_mask, iou, model_mask
+from geometry.silhouette import fit_ears_lateral, fit_silhouettes, foreground_mask, iou, model_mask
 
 
 def uv_sphere(r=0.08, n_th=40, n_ph=80):
@@ -78,6 +78,23 @@ class SilhouetteFitTests(unittest.TestCase):
         ref = np.zeros((400, 400), np.uint8)
         cv2.circle(ref, (200, 200), 120, 1, -1)
         self.assertGreater(iou(m, ref.astype(bool)), 0.97)
+
+
+class EarShiftTests(unittest.TestCase):
+    def test_ears_move_inward_to_photo_edge(self):
+        # Kafa: x ∈ [−0.07, 0.07]; kulak noktaları x = ±0.09; fotoğrafta kulak kenarı ±0.082'de
+        V = np.array([[x, y, 0.0] for x in np.linspace(-0.07, 0.07, 15) for y in np.linspace(-0.05, 0.05, 11)]
+                     + [[sx * 0.09, y, -0.02] for sx in (-1, 1) for y in np.linspace(-0.02, 0.02, 12)])
+        ear = np.zeros(len(V), bool)
+        ear[-24:] = True
+        cam = dict(R=np.eye(3), s=1000.0, t=np.array([200.0, 200.0]))
+        mask = np.zeros((400, 400), bool)
+        mask[100:300, 200 - 82:200 + 82 + 1] = True
+        V2, sh = fit_ears_lateral(V, ear, cam, mask)
+        self.assertAlmostEqual(sh["sol_mm"], -8.0, delta=1.0)
+        self.assertAlmostEqual(sh["sag_mm"], -8.0, delta=1.0)
+        self.assertAlmostEqual(float(np.abs(V2[ear, 0]).max()), 0.082, delta=0.001)
+        np.testing.assert_allclose(V2[:, 1:], V[:, 1:], atol=1e-6)      # yalnız yatay kayma
 
 
 if __name__ == "__main__":

@@ -5,7 +5,8 @@ Düz arka planlı fotoğraflarda kafanın gerçek silüeti (saç dahil) nettir. 
   1. Her açıda arka planı kenar şeritlerinden öğrenip ön plan (kafa+saç) maskesini çıkarır.
   2. Modeli aynı ortografik kamerayla tarar, silüet örtüşmesini (IoU) ölçer.
   3. Model silüet kenarındaki köşeleri fotoğraf kenarına doğru (işaretli uzaklık) normal yönünde iter,
-     yer değiştirmeyi ağ üzerinde yayar; yüz ortası (göz, burun, ağız) kilitlidir. Birkaç tur tekrarlar.
+     yer değiştirmeyi ağ üzerinde yayar. Yalnız kafatası ve saç düzeltilir; yüz ortası, kulaklar ve
+     çene/boyun kilitlidir (bkz. deform_weights). Birkaç tur tekrarlar.
 Kamera: u = s·(R·X)x + tx, v = −s·(R·X)y + ty.
 
 Test: python -m unittest geometry.test_silhouette (yapay geometri, gerçek yüz yok)
@@ -47,13 +48,21 @@ def foreground_mask(rgb, seed_xy):
     h, w = rgb.shape[:2]
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
     b = max(3, int(0.04 * min(h, w)))
-    border = np.concatenate([lab[:b].reshape(-1, 3), lab[: h // 2, :b].reshape(-1, 3), lab[: h // 2, -b:].reshape(-1, 3)])
-    bg = np.median(border, axis=0)
-    d_border = np.linalg.norm(border - bg, axis=1)
-    spread = float(np.percentile(d_border, 90))
-    thr = max(14.0, 2.2 * spread)
-    if spread > 22.0:                                  # arka plan düz değil: güvenilmez
+    # Üst ve üst yarının yan şeritleri; içinde başka nesne olan (düz olmayan) şerit atlanır
+    strips = [lab[:b].reshape(-1, 3), lab[: h // 2, :b].reshape(-1, 3), lab[: h // 2, -b:].reshape(-1, 3)]
+    kept = []
+    for st in strips:
+        med = np.median(st, axis=0)
+        if np.percentile(np.linalg.norm(st - med, axis=1), 90) <= 22.0:
+            kept.append(st)
+    if not kept:                                       # hiçbir şerit düz değil: güvenilmez
         return None
+    border = np.concatenate(kept)
+    bg = np.median(border, axis=0)
+    spread = float(np.percentile(np.linalg.norm(border - bg, axis=1), 90))
+    if spread > 22.0:                                  # şeritler birbirinden farklı renkte: güvenilmez
+        return None
+    thr = max(14.0, 2.2 * spread)
     fg = (np.linalg.norm(lab - bg, axis=2) > thr).astype(np.uint8)
     k = max(3, int(0.008 * min(h, w)) | 1)
     fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
@@ -85,19 +94,99 @@ def iou(a, b):
     return float(np.logical_and(a, b).sum() / u) if u else 0.0
 
 
-def deform_weights(template, nasion_index):
-    """Köşe başına silüet düzeltme ağırlığı (0..1). Yüz ortası (göz, burun, ağız) 0; kafatası, saç,
-    yanak kenarı, çene altı 1; boyun alt kısmı 0 (giysiyle karışmasın)."""
+def deform_weights(template, nasion_index, ear_mask=None):
+    """Köşe başına silüet düzeltme ağırlığı (0..1): yalnız kafatası ve saç.
+
+    Kilitli: yüz ortası (göz, burun, ağız), kulaklar ve çevresi (FLAME ortalama kulağı fotoğraftaki
+    kulağa uymaya zorlanınca şişiyor), kulak ortasının altı (çene, boyun: fotoğrafta giysiyle karışıyor;
+    yüz genişliği zaten geometry.contour ile yüz noktalarından düzeltiliyor).
+    """
     V = np.asarray(template, float)
     n = V[nasion_index]
     dx, dy, dz = np.abs(V[:, 0] - n[0]), V[:, 1] - n[1], V[:, 2] - n[2]
     side = _smooth(dx, 0.045, 0.065)               # yüz ortasından yana
     behind = _smooth(-dz, 0.03, 0.06)             # yüz düzleminin gerisi
     above = _smooth(dy, 0.025, 0.045)             # kaşların üstü (alın/saç)
-    below = _smooth(-dy, 0.085, 0.10)             # çene ucunun altı (çene altı)
-    w = np.maximum.reduce([side, behind, above, below])
-    neck_cut = 1.0 - _smooth(-dy, 0.13, 0.16)     # boynun alt kısmı (giysi) sabit
-    return np.clip(w * neck_cut, 0.0, 1.0)
+    w = np.maximum.reduce([side, behind, above])
+    w *= _smooth(dy, -0.02, 0.015)                 # yalnız kulak ortasının üstü: kafatası + saç
+    if ear_mask is not None and np.any(ear_mask):
+        from scipy.spatial import cKDTree
+        d, _ = cKDTree(V[np.asarray(ear_mask, bool)]).query(V, k=1)
+        w *= _smooth(d, 0.015, 0.035)              # kulak ve 1,5–3,5 cm çevresi kilitli
+    return np.clip(w, 0.0, 1.0)
+
+
+def jaw_region(template, nasion_index, ear_mask=None):
+    """Yanak/çene hattı köşeleri (kulak ortası ile çene ucu arası, yüz ortasının yanı, kulak hariç).
+
+    Bu bölge yalnız ön görünümden düzeltilir: önden çene kenarı düz duvarın önündedir; 45°/profil
+    görünümlerde çenenin arkasında giysi (kapüşon) olduğundan silüet güvenilmez.
+    """
+    V = np.asarray(template, float)
+    n = V[nasion_index]
+    dx, dy, dz = np.abs(V[:, 0] - n[0]), V[:, 1] - n[1], V[:, 2] - n[2]
+    m = (dx > 0.045) & (dy < 0.0) & (dy > -0.10) & (dz > -0.10)
+    if ear_mask is not None and np.any(ear_mask):
+        from scipy.spatial import cKDTree
+        d, _ = cKDTree(V[np.asarray(ear_mask, bool)]).query(V, k=1)
+        m &= d > 0.02
+    return m
+
+
+def jaw_weights(template, nasion_index, ear_mask=None):
+    """Çene hattı ağırlığı (0..1): yan yüzde tam, yüz ortasına, kulağa ve boyuna doğru söner."""
+    V = np.asarray(template, float)
+    n = V[nasion_index]
+    dx, dy, dz = np.abs(V[:, 0] - n[0]), V[:, 1] - n[1], V[:, 2] - n[2]
+    w = _smooth(dx, 0.045, 0.06) * (1.0 - _smooth(dy, -0.01, 0.01)) * (1.0 - _smooth(-dy, 0.095, 0.11))
+    w *= 1.0 - _smooth(-dz, 0.09, 0.11)
+    if ear_mask is not None and np.any(ear_mask):
+        from scipy.spatial import cKDTree
+        d, _ = cKDTree(V[np.asarray(ear_mask, bool)]).query(V, k=1)
+        w *= _smooth(d, 0.015, 0.035)
+    return np.clip(w, 0.0, 1.0)
+
+
+def fit_ears_lateral(verts, ear_mask, cam, mask, *, max_shift=0.014, falloff=(0.0, 0.03)):
+    """Ön görünümde kulak hizasındaki silüet genişliğine göre her kulağı yatayda kaydırır.
+
+    Kulak şekli değişmez (bütün halinde x kayması); çevresi 0–3 cm içinde yumuşakça takip eder.
+    -> (yeni köşeler, {"sol_mm": kayma, "sag_mm": kayma})
+    """
+    V = np.asarray(verts, float).copy()
+    ear = np.asarray(ear_mask, bool)
+    P = project(V, cam)
+    h, w = mask.shape
+    out = {}
+    from scipy.spatial import cKDTree
+    for side, name in ((1.0, "sol_mm"), (-1.0, "sag_mm")):
+        e = ear & (np.sign(V[:, 0] - V[:, 0].mean()) == side)
+        if e.sum() < 10:
+            continue
+        rows = np.clip(np.rint(P[e, 1]).astype(int), 0, h - 1)
+        r0, r1 = np.percentile(rows, [20, 80]).astype(int)
+        if r1 <= r0:
+            continue
+        cols_model = P[e, 0]
+        # Görüntüde kişinin sol kulağı sağda olabilir; model kulağın görüntüdeki yönünü kullan
+        img_dir = np.sign(np.median(cols_model) - np.median(P[:, 0]))
+        model_edge = cols_model.max() if img_dir > 0 else cols_model.min()
+        photo_edges = []
+        for r in range(r0, r1 + 1):
+            xs = np.flatnonzero(mask[r])
+            if xs.size:
+                photo_edges.append(xs.max() if img_dir > 0 else xs.min())
+        if not photo_edges:
+            continue
+        delta_px = (np.median(photo_edges) - model_edge) * img_dir      # + = dışa
+        shift = float(np.clip(delta_px / cam["s"], -max_shift, max_shift))
+        d, _ = cKDTree(V[e]).query(V, k=1)
+        fall = 1.0 - _smooth(d, *falloff)
+        fall[e] = 1.0
+        side_sel = np.sign(V[:, 0] - V[:, 0].mean()) == side
+        V[side_sel, 0] += side * shift * fall[side_sel]
+        out[name] = round(shift * 1000, 1)
+    return V.astype(np.float32), out
 
 
 def _laplacian(faces, n):
@@ -165,6 +254,8 @@ def fit_silhouettes(verts, faces, views, weights, *, iters=6, rate=0.6, step_max
             view_dir = np.asarray(cam["R"], float)[2]               # dünya uzayında kameraya doğru
             facing = np.abs(N @ view_dir)
             on = edge[vi, ui] & (facing < 0.35) & (w > 0.05)
+            if v.get("allow") is not None:
+                on &= v["allow"]                                      # bu görünümde düzeltilebilecek köşeler
             r = v.get("row_max")
             if r is not None:
                 on &= vi < r

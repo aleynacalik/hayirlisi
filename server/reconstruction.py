@@ -12,8 +12,9 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from geometry.contour import front_silhouette_region, widen_face, width_ratios
-from geometry.silhouette import deform_weights, fit_silhouettes, prepare_views
+from geometry.contour import front_silhouette_region, width_ratios
+from geometry.silhouette import (deform_weights, fit_ears_lateral, fit_silhouettes, iou, jaw_region, jaw_weights,
+                                 model_mask, prepare_views)
 from geometry.subdivide import loop_subdivide, vertex_parents
 from texture.ears_hair import (ear_texel_weight, ear_vertex_mask, estimate_hair_thickness, fix_ear_texture,
                                hair_weights, inflate_hair, inpaint_lower_face)
@@ -307,8 +308,12 @@ class Reconstructor:
         self.ear_texel_w = ear_texel_weight(self.atlas, self.faces, self.flame_idx, ear_vmask)
         # Ön yüz silüetine aday köşeler (kulak ve kafa arkası hariç): yüz çevresi düzeltmesi için
         self.front_region = front_silhouette_region(template, self.anchor_ids["nasion"], ear_vmask)
-        # Silüet düzeltmesi ağırlıkları: yüz ortası kilitli, kafatası/saç/yanak kenarı/çene altı serbest
-        self.sil_weights = deform_weights(template, self.anchor_ids["nasion"])
+        # Silüet düzeltmesi ağırlıkları: yalnız kafatası ve saç; yüz ortası, kulaklar, çene/boyun kilitli
+        nasion_i = self.anchor_ids["nasion"]
+        self.sil_weights = np.maximum(deform_weights(template, nasion_i, ear_vmask),
+                                      jaw_weights(template, nasion_i, ear_vmask))
+        self.sil_jaw = jaw_region(template, nasion_i, ear_vmask)    # yalnız ön görünümden düzeltilir
+        self.ear_vmask = ear_vmask
 
     def check(self, file, slot):
         from geometry.photo_check import check_photo
@@ -443,25 +448,26 @@ class Reconstructor:
             else:
                 warnings.append("Burun ince ayarı uygulanamadı. İlk yüz modeli kullanıldı.")
 
-        # Yüz çevresi: oturtma yanak/çene hattında nokta kullanmadığından yüz genişliği ortalamaya çekilir.
-        # Ön fotoğraftaki yüz çevresi genişliğine göre yanak/çene hattını aç (yüz ortası sabit; doku öncesi).
+        # Yüz çevresi genişlik oranı (teşhis amaçlı, şekle uygulanmaz).
         try:
             front_cam = next((c for c in fit.cams if c["view"] == "front"), None)
             if front_cam is not None and "front" in observations:
                 samples = width_ratios(fit.verts, front_cam, observations["front"]["lm2d"], self.front_region)
-                widened, used = widen_face(fit.verts, fit.verts[self.anchor_ids["nasion"]], samples)
-                if used and np.isfinite(widened).all():
-                    fit.verts = widened
-                print(f"[contour] oranlar={[round(r, 3) for r in used] or 'yok'}", flush=True)
+                # Yalnız teşhis: MediaPipe yüz çevresi noktaları gerçek silüetin içinde kaldığından oranlar
+                # sistematik olarak düşük çıkıyor (gerçek sette hepsi alt sınıra takıldı); şekle uygulanmaz.
+                print(f"[contour] (yalnız ölçüm) oranlar={[round(r, 3) for _, r, _ in samples] or 'yok'}", flush=True)
         except Exception as error:  # noqa: BLE001
             print(f"[contour] atlandı: {type(error).__name__}", flush=True)
 
-        # Kafa şekli: fotoğrafların silüetine (saç dahil) göre kafatası, saç hacmi, yanak kenarı ve çene altı.
+        # Kafa şekli: fotoğrafların silüetine (saç dahil) göre kafatası ve saç hacmi (kulak, çene, boyun kilitli).
         # Herhangi bir açıda örtüşme kötüleşirse geri alınır.
         try:
             good_cams = [c for c in fit.cams
                          if c["view"] in SLOT_NAMES or fit.reproj_px.get(c["view"], {}).get("nose", 0.0) <= 6.5]
             sil_views, sil_skipped = prepare_views(good_cams, images, observations)
+            for v in sil_views:
+                if v["view"] != "front":
+                    v["allow"] = ~self.sil_jaw          # çene hattının arkasında giysi: yalnız önden düzelt
             if sil_views:
                 shaped, st = fit_silhouettes(fit.verts, self.fitter.flame.faces, sil_views, self.sil_weights)
                 before, after = np.array(st["iou_before"]), np.array(st["iou_after"])
@@ -476,6 +482,22 @@ class Reconstructor:
                                                       faces=self.fitter.flame.faces)
                         for c in fit.cams
                     }
+                # Kulak konumu: ön görünümde kulak hizasındaki silüete göre her kulağı yatayda kaydır
+                front_v = next((v for v in sil_views if v["view"] == "front"), None)
+                if front_v is not None:
+                    def _front_iou(Vx):
+                        mm = model_mask(Vx, self.fitter.flame.faces, front_v["cam"], front_v["mask"].shape)
+                        ph = front_v["mask"].copy()
+                        r = int(front_v["row_max"])
+                        mm[r:] = False
+                        ph[r:] = False
+                        return iou(mm, ph)
+                    eared, shifts = fit_ears_lateral(fit.verts, self.ear_vmask, front_v["cam"], front_v["mask"])
+                    i0, i1 = _front_iou(fit.verts), _front_iou(eared)
+                    if np.isfinite(eared).all() and i1 >= i0:
+                        fit.verts = eared
+                    print(f"[ears] kayma={shifts} ön IoU {i0:.3f} -> {i1:.3f} {'uygulandı' if i1 >= i0 else 'geri alındı'}",
+                          flush=True)
                 names = [v["view"] for v in sil_views]
                 print(f"[silhouette] {'uygulandı' if ok else 'geri alındı'} "
                       f"IoU {dict(zip(names, before.round(3)))} -> {dict(zip(names, after.round(3)))} "
