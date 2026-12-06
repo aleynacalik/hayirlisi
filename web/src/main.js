@@ -150,6 +150,7 @@ function addFallbackSphere() {
 // --- Header butonları ---
 const btnCompare = document.getElementById('btn-compare')
 const btnUndo    = document.getElementById('btn-undo')
+const btnRedo    = document.getElementById('btn-redo')
 const btnNew     = document.getElementById('btn-new')
 const btnMeasure = document.getElementById('btn-measure')
 const btnDiff    = document.getElementById('btn-diff')
@@ -184,12 +185,18 @@ btnNew?.addEventListener('click', () => location.reload())
 
 function updateUndoBtn() {
   if (btnUndo) btnUndo.disabled = !history.canUndo()
+  if (btnRedo) btnRedo.disabled = !history.canRedo()
 }
 
 // --- Görünüm çubuğu ---
-const { bar: viewBar, setActive: setViewActive } = buildViewBar((viewId) => {
-  camAnim.goTo(viewId, faceCenter)
-})
+const { bar: viewBar, setActive: setViewActive, isAutoMode } = buildViewBar(
+  (viewId) => {
+    camAnim.goTo(viewId, faceCenter)
+  },
+  (auto) => {
+    showToast(auto ? 'Otomatik açı: araç seçince önerilen açıya geçer' : 'Manuel açı: seçtiğin açıda sabit kalır', 2500)
+  }
+)
 viewBar.style.display = 'none'
 
 // --- Araç paneli ---
@@ -209,13 +216,22 @@ const { panel: toolPanel, getValues, resetAll: panelResetAll, setToolValue } = b
     updateUndoBtn()
   },
   (name, viewId) => {
-    if (viewId) { setViewActive(viewId); camAnim.goTo(viewId, faceCenter) }
+    if (viewId && isAutoMode()) { setViewActive(viewId); camAnim.goTo(viewId, faceCenter) }
   }
 )
 toolPanel.style.display = 'none'
 
 btnUndo?.addEventListener('click', () => {
   const entry = history.undo()
+  if (!entry) return
+  toolValues[entry.name] = entry.val
+  setToolValue(entry.name, entry.val)
+  applyToMesh()
+  updateUndoBtn()
+})
+
+btnRedo?.addEventListener('click', () => {
+  const entry = history.redo()
   if (!entry) return
   toolValues[entry.name] = entry.val
   setToolValue(entry.name, entry.val)
@@ -271,11 +287,21 @@ function showTiming(seconds) {
     .join(' · ')
 }
 
-// --- Ctrl+Z kısayolu ---
+// --- Ctrl/Cmd+Z (geri) ve Ctrl/Cmd+Shift+Z / Ctrl+Y (ileri) kısayolları ---
 window.addEventListener('keydown', e => {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+  if (!(e.ctrlKey || e.metaKey)) return
+  const key = e.key.toLowerCase()
+  if ((key === 'z' && e.shiftKey) || key === 'y') {
     e.preventDefault()
-    if (!history.canUndo()) return
+    const entry = history.redo()
+    if (!entry) return
+    toolValues[entry.name] = entry.val
+    setToolValue(entry.name, entry.val)
+    applyToMesh()
+    updateUndoBtn()
+    showToast('İleri alındı')
+  } else if (key === 'z') {
+    e.preventDefault()
     const entry = history.undo()
     if (!entry) return
     toolValues[entry.name] = entry.val

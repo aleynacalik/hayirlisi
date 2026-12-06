@@ -214,7 +214,7 @@ export function buildToolPanel(regions, onChange, onReset, onToolFocus) {
 
   const shortcutHint = document.createElement('div')
   shortcutHint.className = 'panel-hint'
-  shortcutHint.innerHTML = `<kbd>⌘Z</kbd> geri al · <kbd>i</kbd> üzerine gel: ne işe yarar`
+  shortcutHint.innerHTML = `<kbd>⌘Z</kbd> geri · <kbd>⇧⌘Z</kbd> ileri · <kbd>i</kbd> bilgi`
   panel.appendChild(shortcutHint)
 
   const rightPanel = document.getElementById('right-panel')
