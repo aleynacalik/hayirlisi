@@ -228,14 +228,27 @@ def main():
 
     computed = {}
 
-    # 1. dorsum: burun sırtı ortası (y=+9.4, z=+63.0) merkezli 3B dairesel çan eğrisi (R=21 mm)
-    # ve sırt yüzeyine dik eksen [0, 0.50, 0.866] -> kemeri düz blok gibi itmek yerine dairesel törpüleyip yok eder.
-    hump_center = _nearest_on_mask(Vs_mm, 0.20 * anc["nasion"] + 0.80 * anc["rhinion"], mid_front, k=1)[0]
-    d_hump = np.linalg.norm(Vs_mm - Vs_mm[hump_center][None, :], axis=1)
-    t_hump = np.clip(1.0 - d_hump / 21.0, 0.0, 1.0)
-    eye_fade = np.clip((d_eye - 10.5) / 5.0, 0.0, 1.0)
+    # 1. dorsum: burun sırtı çizgisine hizalı pürüzsüz elipsoid çan eğrisi (merkez y=+11.2 mm,
+    # hem orta kemer hem yüksek kemik kemer + yan duvarları çökme/iz yapmadan sırt yüzeyine dik törpüler)
+    p_nas = Vs_mm[anc_idx["nasion"]]
+    p_tip = Vs_mm[anc_idx["pronasale"]]
+    t_hat = (p_tip - p_nas) / np.linalg.norm(p_tip - p_nas)
+    n_hat = np.array([0.0, -t_hat[2], t_hat[1]])
+    if n_hat[2] < 0:
+        n_hat = -n_hat
+    hump_lo = _nearest_on_mask(Vs_mm, 0.20 * anc["nasion"] + 0.80 * anc["rhinion"], mid_front, k=1)[0]
+    hump_hi = _nearest_on_mask(Vs_mm, 0.35 * anc["nasion"] + 0.65 * anc["rhinion"], mid_front, k=1)[0]
+    c_hump = 0.5 * (Vs_mm[hump_lo] + Vs_mm[hump_hi])
+    rel_h = Vs_mm - c_hump[None, :]
+    du_h = rel_h @ t_hat
+    dn_h = rel_h @ n_hat
+    u_norm = np.where(du_h < 0.0, du_h / 23.0, du_h / 24.0)
+    d_in = np.minimum(dn_h, 0.0) / 30.0
+    r_hump = np.sqrt(u_norm ** 2 + (x_abs / 17.5) ** 2 + d_in ** 2)
+    t_hump = np.clip(1.0 - r_hump, 0.0, 1.0)
+    eye_fade = np.clip((d_eye - 10.5) / 5.5, 0.0, 1.0)
     eye_fade = eye_fade * eye_fade * (3.0 - 2.0 * eye_fade)
-    w_dorsum = (t_hump * t_hump * (3.0 - 2.0 * t_hump)) * eye_fade * (z > 40.0)
+    w_dorsum = (t_hump * t_hump * (3.0 - 2.0 * t_hump)) * eye_fade * (z > 39.0)
     computed["dorsum"] = finalize_weights(w_dorsum, mirror)
 
     # 2. tip_projection: yuvarlak burun ucu kubbesi birlikte ileri/geri gider; üst kemik sırt sabit, alt sırt ve kolumella akıcı
