@@ -145,16 +145,24 @@ def check(request: Request, image: UploadFile = File(...), slot: str = Form(...)
 @app.post("/api/reconstruct")
 def reconstruct(
     request: Request,
-    front: UploadFile = File(...),
-    right45: UploadFile = File(...),
-    left45: UploadFile = File(...),
+    front: UploadFile | None = File(None),
+    right45: UploadFile | None = File(None),
+    left45: UploadFile | None = File(None),
     right90: UploadFile | None = File(None),
     left90: UploadFile | None = File(None),
     up: UploadFile | None = File(None),
     down: UploadFile | None = File(None),
     video: UploadFile | None = File(None),
 ):
-    """Yüklenen fotoğraflardan dokulu bir GLB üretir veya önizleme döndürür."""
+    """Yüklenen fotoğraflardan dokulu bir GLB üretir veya önizleme döndürür.
+
+    Üç zorunlu fotoğraf (front, right45, left45) ya da yalnız video verilir. Yalnız video verilirse
+    zorunlu açılar videodan seçilir; fotoğraflar verilirse video yalnız ek açı sağlar.
+    """
+    photos = [front, right45, left45]
+    if any(p is None for p in photos) and not (video is not None and all(p is None for p in photos)):
+        raise HTTPException(status_code=422,
+                            detail="Üç zorunlu fotoğrafı (ön, sağ çapraz, sol çapraz) ya da yalnız bir video yükleyin.")
     t0 = time.perf_counter()
     model_id = uuid.uuid4().hex[:12]
     dest = MODELS_DIR / model_id / "model.glb"
