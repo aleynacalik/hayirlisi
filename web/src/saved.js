@@ -16,7 +16,8 @@ const STYLE = `
 .saved-row button:hover { background: rgba(255,255,255,.12); color: #fff; }
 .saved-row button.danger:hover { background: rgba(255,80,80,.18); border-color: rgba(255,80,80,.5); }
 /* "profil." tanıtım sayfası (landing.css) açık teması */
-#upload-screen.lp #saved-models { width: 100%; margin-top: 8px; }
+#upload-screen.lp #saved-models { width: 100%; margin-top: 8px; scroll-margin-top: 96px; }
+.lp-links a.lp-saved-link { font-weight: 600; color: var(--lp-green); opacity: 1; }
 #upload-screen.lp .saved-row { background: #fff; border-color: var(--lp-line); }
 #upload-screen.lp .saved-row .saved-label { color: var(--lp-ink); }
 #upload-screen.lp .saved-row .saved-date { color: var(--lp-muted); }
@@ -115,6 +116,7 @@ export async function mountSavedList(container, onOpen) {
       const res = await fetch(`/api/models/${item.id}`, { method: 'DELETE' })
       if (!res.ok) { alert(`Silinemedi: ${await _errorText(res)}`); return }
       row.remove()
+      updateNavLink()
       if (!section.querySelector('.saved-row')) section.remove()
     })
 
@@ -124,4 +126,21 @@ export async function mountSavedList(container, onOpen) {
   // Tanıtım sayfası "Oluştur" düğmesini kendi bölümüne taşır; liste düğmenin hemen altında dursun.
   const anchor = container.querySelector('#reconstruct-btn')?.parentElement ?? container
   anchor.appendChild(section)
+
+  // Tanıtım sayfasının üst menüsüne listeye kaydıran "Kayıtlarım (n)" bağlantısı.
+  const navLinks = container.querySelector('.lp-nav .lp-links')
+  let navLink = null
+  if (navLinks) {
+    navLink = document.createElement('a')
+    navLink.className = 'lp-saved-link'
+    navLink.href = '#saved-models'
+    navLinks.prepend(navLink)
+  }
+  function updateNavLink() {
+    if (!navLink) return
+    const count = section.querySelectorAll('.saved-row').length
+    if (count) navLink.textContent = `Kayıtlarım (${count})`
+    else navLink.remove()
+  }
+  updateNavLink()
 }
