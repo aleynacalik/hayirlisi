@@ -331,17 +331,12 @@ class Reconstructor:
                 ni = getattr(refined, "nose_info", {}) or {}
                 from geometry.landmarks import yaw_deg as _yaw_deg
                 yaws_dbg = {c["view"]: round(float(_yaw_deg(c["R"])), 1) for c in fit.cams}
-                diag_line = (
+                print(
                     f"[nose] yaws={yaws_dbg} n_sil={ni.get('n_sil_pts', 0)} "
                     f"tip_du={ni.get('tip_du_mm', 0.0):+.2f}mm round={ni.get('round_w', 0.0):.2f} "
-                    f"max_move={ni.get('max_move_mm', 0.0):.2f}mm"
+                    f"max_move={ni.get('max_move_mm', 0.0):.2f}mm",
+                    flush=True,
                 )
-                print(diag_line, flush=True)
-                try:
-                    with open("/tmp/hayirlisi_nose_diag.txt", "a", encoding="utf-8") as _df:
-                        _df.write(diag_line + "\n")
-                except OSError:
-                    pass
             else:
                 warnings.append("Burun ince ayarı uygulanamadı. İlk yüz modeli kullanıldı.")
 
