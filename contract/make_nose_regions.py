@@ -204,8 +204,8 @@ def main():
         for j in adj_tmp[i]:
             mid_ring1[j] = True
 
-    # Burun sırtı kemeri: kemik-kıkırdak birleşimi (rhinion + hemen üstü) -> akıcı kemer eğrisi
-    dorsum_mid = mid_front & (y <= anc["rhinion"][1] + 4.2) & (y >= anc["rhinion"][1] - 0.5)
+    # Burun sırtı kemeri: üst kemik + orta kıkırdak kemer hattı (rhinion'dan üst kemik sırtına kadar: y=+5.6..+16.5 mm)
+    dorsum_mid = mid_front & (y <= anc["rhinion"][1] + 11.0) & (y >= anc["rhinion"][1] - 0.5)
     # Burun ucu kubbesi (lobule): tek köşe konisi yerine yuvarlak burun ucu kıkırdak kubbesi
     tip_dome = (z > 72.8) & (y >= anc["pronasale"][1] - 3.5) & (y <= anc["pronasale"][1] + 1.5) & (x_abs < 4.8)
     # Gerçek supratip kırılımı: burun ucunun hemen üstü (3526, y ≈ -6.3 mm)
@@ -228,16 +228,15 @@ def main():
 
     computed = {}
 
-    # 1. dorsum: kemik-kıkırdak sırt kemeri (rhinion merkezli yumuşak sırt hattı), nasion & uçta pürüzsüz 0
-    computed["dorsum"] = finalize_weights(
-        solve_bbw(
-            Q, L_norm,
-            handle_mask=make_handle(np.flatnonzero(dorsum_mid)),
-            zero_mask=~((~back) & (~near_eye) & (y < 28.0) & (y > -13.5) & (x_abs < nose_half_width(y, 2.5)) & (z > 40.0)),
-            alpha_harm=0.010,
-        ),
-        mirror,
-    )
+    # 1. dorsum: burun sırtı ortası (y=+9.4, z=+63.0) merkezli 3B dairesel çan eğrisi (R=21 mm)
+    # ve sırt yüzeyine dik eksen [0, 0.50, 0.866] -> kemeri düz blok gibi itmek yerine dairesel törpüleyip yok eder.
+    hump_center = _nearest_on_mask(Vs_mm, 0.20 * anc["nasion"] + 0.80 * anc["rhinion"], mid_front, k=1)[0]
+    d_hump = np.linalg.norm(Vs_mm - Vs_mm[hump_center][None, :], axis=1)
+    t_hump = np.clip(1.0 - d_hump / 21.0, 0.0, 1.0)
+    eye_fade = np.clip((d_eye - 10.5) / 5.0, 0.0, 1.0)
+    eye_fade = eye_fade * eye_fade * (3.0 - 2.0 * eye_fade)
+    w_dorsum = (t_hump * t_hump * (3.0 - 2.0 * t_hump)) * eye_fade * (z > 40.0)
+    computed["dorsum"] = finalize_weights(w_dorsum, mirror)
 
     # 2. tip_projection: yuvarlak burun ucu kubbesi birlikte ileri/geri gider; üst kemik sırt sabit, alt sırt ve kolumella akıcı
     computed["tip_projection"] = finalize_weights(
@@ -378,7 +377,7 @@ def main():
 
     # Tıbbi rinoplasti klinik aralıkları (min, max): aşırı/karikatür deformasyonu önler
     CLINICAL_RANGES = {
-        "dorsum":         (-4.0,  2.0),
+        "dorsum":         (-6.0,  3.0),
         "tip_projection": (-3.5,  3.5),
         "tip_rotation":   (-10.0, 12.0),
         "tip_width":      (-2.5,  2.0),
@@ -393,6 +392,9 @@ def main():
     }
 
     # Anatomik eksen ve pivot güncellemeleri
+    if "dorsum" in data["tools"]:
+        # Burun sırtı yüzeyine dik eksen: kemeri dümdüz içeri değil, sırt çizgisine dik törpüler
+        data["tools"]["dorsum"]["axis"] = [0, 0.5, 0.866]
     if "columella" in data["tools"]:
         data["tools"]["columella"]["axis"] = [0, -1, 0]
     if "length" in data["tools"]:
