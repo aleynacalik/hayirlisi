@@ -15,6 +15,14 @@ const STYLE = `
 }
 .saved-row button:hover { background: rgba(255,255,255,.12); color: #fff; }
 .saved-row button.danger:hover { background: rgba(255,80,80,.18); border-color: rgba(255,80,80,.5); }
+/* "profil." tanıtım sayfası (landing.css) açık teması */
+#upload-screen.lp #saved-models { width: 100%; margin-top: 8px; }
+#upload-screen.lp .saved-row { background: #fff; border-color: var(--lp-line); }
+#upload-screen.lp .saved-row .saved-label { color: var(--lp-ink); }
+#upload-screen.lp .saved-row .saved-date { color: var(--lp-muted); }
+#upload-screen.lp .saved-row button { border-color: var(--lp-line); color: var(--lp-ink); }
+#upload-screen.lp .saved-row button:hover { background: var(--lp-green); border-color: var(--lp-green); color: #fff; }
+#upload-screen.lp .saved-row button.danger:hover { background: #c0392b; border-color: #c0392b; color: #fff; }
 `
 
 /** "/models/<id>/model.glb" -> "<id>" (yoksa null). */
@@ -113,5 +121,7 @@ export async function mountSavedList(container, onOpen) {
     row.append(label, date, open, remove)
     section.appendChild(row)
   }
-  container.appendChild(section)
+  // Tanıtım sayfası "Oluştur" düğmesini kendi bölümüne taşır; liste düğmenin hemen altında dursun.
+  const anchor = container.querySelector('#reconstruct-btn')?.parentElement ?? container
+  anchor.appendChild(section)
 }
