@@ -98,7 +98,7 @@ function buildPage(screen) {
     </section>
 
     <section class="lp-band">
-      <div><b>01</b><span><strong>Sana ait fotoğraflar</strong><small>Ön ve iki çapraz açı</small></span></div>
+      <div><b>01</b><span><strong>Sana ait fotoğraflar</strong><small>Ön, çapraz ve yan profiller</small></span></div>
       <div><b>02</b><span><strong>Kişisel 3D model</strong><small>Farklı açılardan inceleme</small></span></div>
       <div><b>03</b><span><strong>Daha bilinçli bir başlangıç</strong><small>Uzman görüşmesine hazırlık</small></span></div>
     </section>
@@ -110,8 +110,8 @@ function buildPage(screen) {
       </div>
       <div class="lp-cards">
         <a class="lp-card" href="#lp-upload"><div class="lp-card-top"><b>01</b>${ARROW}</div>
-          <div class="lp-card-chips"><span>Ön (0°)</span><span>Sağ çapraz</span><span>Sol çapraz</span></div>
-          <h3>Fotoğraflarını ekle</h3><p>Önden, sağ çaprazdan ve sol çaprazdan çekilmiş fotoğraflarını yükle.</p></a>
+          <div class="lp-card-chips"><span>Ön (0°)</span><span>Çaprazlar</span><span>Yan profiller</span></div>
+          <h3>Fotoğraflarını ekle</h3><p>Önden, iki çaprazdan ve iki yandan çekilmiş 5 fotoğrafını yükle.</p></a>
         <a class="lp-card lp-card-accent" href="#lp-upload"><div class="lp-card-top"><b>02</b>${ARROW}</div>
           <div class="lp-card-chips"><span>Fotoğrafları kontrol et</span><span>3D model oluştur</span></div>
           <h3>3D modelini oluştur</h3><p>Fotoğrafların kontrol edilir, ardından modelin genellikle bir dakikadan kısa sürede hazır olur.</p></a>
@@ -134,9 +134,9 @@ function buildPage(screen) {
           <li>${CHECK}Yüzünü eşit aydınlatan bir ortam seç.</li>
           <li>${CHECK}Kamerayı göz hizasında tut, yüzün kadrajın büyük kısmını kaplasın.</li>
           <li>${CHECK}Gözlüğü çıkar, alnını açık bırak.</li>
-          <li>${CHECK}Nötr bir ifadeyle üç farklı açıdan çek.</li>
+          <li>${CHECK}Nötr bir ifadeyle beş açıdan çek: ön, iki çapraz ve iki yan profil.</li>
         </ul>
-        <p class="lp-guide-ready">Ön, sağ çapraz ve sol çapraz açıları hazırla.</p>
+        <p class="lp-guide-ready">5 fotoğraf gerekli; yukarı/aşağı, kafa ve kulak açıları ile video isteğe bağlı.</p>
       </div>
     </section>
 
@@ -152,9 +152,9 @@ function buildPage(screen) {
         <details open><summary>Simülasyon gerçek sonucu gösterir mi?</summary>
           <p>Hayır. 3D simülasyon olası görünümü keşfetmek içindir. Cerrahi sonuçlar kişiden kişiye değişir; değerlendirme için uzman hekime danışmalısın.</p></details>
         <details><summary>Başlamak için hangi fotoğraflar gerekli?</summary>
-          <p>Üç fotoğraf yeterli: önden (0°), sağ çaprazdan ve sol çaprazdan (yaklaşık 45°). İyi ve eşit ışıkta, nötr ifadeyle, gözlüksüz ve alın açık çekilmiş olmalı.</p></details>
+          <p>Beş fotoğraf gerekli: önden (0°), sağ ve sol çaprazdan (yaklaşık 45°), sağ ve sol yandan (60°–90° profil). İyi ve eşit ışıkta, nötr ifadeyle, gözlüksüz ve alın açık çekilmiş olmalı. Kamerayla Tara sekmesi bu açıları sırayla yakalar.</p></details>
         <details><summary>Ek açı veya video ekleyebilir miyim?</summary>
-          <p>Evet. Sağ ve sol yan profil, yukarıdan ve aşağıdan fotoğraflar ya da başını yavaşça sağdan sola çevirdiğin 5–10 saniyelik bir video ekleyebilirsin. Ek açılar özellikle burun profilini netleştirir.</p></details>
+          <p>Evet. Yukarıdan ve aşağıdan fotoğraflar, kafa ve kulak için sağ dik, sol dik ve kafa arkası fotoğrafları ya da başını yavaşça sağdan sola çevirdiğin 5–10 saniyelik bir video ekleyebilirsin.</p></details>
         <details><summary>Fotoğraflarım nereye gidiyor?</summary>
           <p>Fotoğrafların yalnızca bu uygulamanın çalıştığı bilgisayarda işlenir; herhangi bir dış servise gönderilmez.</p></details>
       </div>
@@ -175,11 +175,13 @@ function buildPage(screen) {
   // Gerçek yükleme öğelerini karta taşı (olay dinleyicileri öğelerle birlikte gelir).
   const body = page.querySelector('.lp-upload-body')
   const extras = el('details', 'lp-extras')
-  extras.appendChild(el('summary', null, '<span>+</span> <em>İsteğe bağlı: ek açılar ve 5–10 saniyelik kısa video</em>'))
+  extras.appendChild(el('summary', null, '<span>+</span> <em>İsteğe bağlı: yukarı/aşağı, kafa/kulak açıları ve 5–10 saniyelik video</em>'))
   const extrasLabel = extras.querySelector('summary em')
-  // filesPanel: [slot-row, opsiyonel başlık, opsiyonel satır, video başlığı, video satırı]
-  const [, ...optional] = [...filesPanel.children]
-  extras.append(...optional)
+  // filesPanel: [temel satır, zorunlu ek açı başlığı + satırı, ...isteğe bağlı başlık/satırlar]
+  // Zorunlu ek açılar (#optional-slot-row) dışarıda kalır; yalnız gerçekten isteğe bağlılar katlanır.
+  const mustRow = filesPanel.querySelector('#optional-slot-row')
+  const keep = new Set([filesPanel.querySelector('#slot-row'), mustRow, mustRow?.previousElementSibling])
+  extras.append(...[...filesPanel.children].filter(child => !keep.has(child)))
   filesPanel.appendChild(extras)
   body.append(modeTabs, filesPanel)
   if (faceIdPanel) body.appendChild(faceIdPanel)
@@ -193,7 +195,7 @@ function buildPage(screen) {
       if (videoMode) extras.open = true
       extrasLabel.textContent = videoMode
         ? 'Video: zorunlu açılar videodan seçilir'
-        : 'İsteğe bağlı: ek açılar ve 5–10 saniyelik kısa video'
+        : 'İsteğe bağlı: yukarı/aşağı, kafa/kulak açıları ve 5–10 saniyelik video'
     })
   })
 

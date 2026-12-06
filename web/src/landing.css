@@ -184,6 +184,8 @@
 #upload-screen.lp .warn-item { color: #a85d12; }
 #upload-screen.lp .warn-item.ok { color: var(--lp-green); }
 #upload-screen.lp .optional-heading { color: var(--lp-muted); font-size: .64rem; text-align: left; }
+#upload-screen.lp #optional-slot-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#upload-screen.lp #optional-slot-row .slot-card { padding: 14px 8px 12px; }
 
 .lp-extras { border-radius: 12px; background: var(--lp-bg); border: 1px solid var(--lp-line); }
 .lp-extras > summary {

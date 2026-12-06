@@ -29,17 +29,17 @@ const OPTIONAL_SLOTS = [
     id: 'right90',
     checkSlot: 'right90',
     label: 'Sağ Yan',
-    hint: 'İsteğe bağlı · 60°–90° yan profil',
+    hint: 'Zorunlu · 60°–90° yan profil',
     icon: '→',
-    optional: true,
+    mustUpload: true,
   },
   {
     id: 'left90',
     checkSlot: 'left90',
     label: 'Sol Yan',
-    hint: 'İsteğe bağlı · 60°–90° yan profil',
+    hint: 'Zorunlu · 60°–90° yan profil',
     icon: '←',
-    optional: true,
+    mustUpload: true,
   },
   {
     id: 'up',
@@ -89,6 +89,9 @@ const OPTIONAL_SLOTS = [
 ]
 
 const ALL_SLOTS = [...REQUIRED_SLOTS, ...OPTIONAL_SLOTS]
+// Fotoğraf modunda yüklenmesi zorunlu yuvalar: temel 3 açı + sağ ve sol yan profil.
+// Yan profiller kontrolden geçemezse (ör. 90° profilde yüz noktası yok) düğmeyi kilitlemez, yalnız atlanır.
+const MUST_UPLOAD_SLOTS = [...REQUIRED_SLOTS, ...OPTIONAL_SLOTS.filter(s => s.mustUpload)]
 
 // İsteğe bağlı kısa video (F13). Sunucu yalnız MP4/MOV ("ftyp" kapsayıcısı) okur.
 const VIDEO_ACCEPT = 'video/mp4,video/quicktime,.mp4,.mov,.m4v'
@@ -293,7 +296,7 @@ export function buildUploadScreen(onReady) {
 
   const optHeading = document.createElement('div')
   optHeading.className = 'optional-heading'
-  optHeading.textContent = 'İsteğe bağlı ek açılar (kulak, saç ve burun altı için)'
+  optHeading.textContent = 'Zorunlu yan profiller (burun profili için)'
 
   const optRow = document.createElement('div')
   optRow.id = 'optional-slot-row'
@@ -377,9 +380,16 @@ export function buildUploadScreen(onReady) {
   headRow.className = 'slot-row'
 
   REQUIRED_SLOTS.forEach(slot => slotRow.appendChild(createSlotCard(slot)))
-  OPTIONAL_SLOTS.filter(s => !s.noFaceRequired).forEach(slot => optRow.appendChild(createSlotCard(slot)))
+  // Zorunlu yan profiller üst satırda; yukarıdan/aşağıdan ayrı isteğe bağlı satırda.
+  const pitchHeading = document.createElement('div')
+  pitchHeading.className = 'optional-heading'
+  pitchHeading.textContent = 'İsteğe bağlı ek açılar (alın ve burun altı için)'
+  const pitchRow = document.createElement('div')
+  pitchRow.className = 'slot-row'
+  OPTIONAL_SLOTS.filter(s => s.mustUpload).forEach(slot => optRow.appendChild(createSlotCard(slot)))
+  OPTIONAL_SLOTS.filter(s => !s.mustUpload && !s.noFaceRequired).forEach(slot => pitchRow.appendChild(createSlotCard(slot)))
   OPTIONAL_SLOTS.filter(s => s.noFaceRequired).forEach(slot => headRow.appendChild(createSlotCard(slot)))
-  filesPanel.append(slotRow, optHeading, optRow, headHeading, headRow)
+  filesPanel.append(slotRow, optHeading, optRow, pitchHeading, pitchRow, headHeading, headRow)
 
   // --- İsteğe bağlı video (F13) ---
   // Fotoğraf kontrolünden (/api/check) bağımsızdır; yalnız 3D Model Oluştur'da gönderilir.
@@ -530,7 +540,7 @@ export function buildUploadScreen(onReady) {
     tabVideo.classList.toggle('active', isVideo)
     filesPanel.classList.toggle('hidden', isCam)
     // Yalnız video modunda fotoğraf alanları gizlenir; zorunlu açılar videodan seçilir.
-    for (const el of [slotRow, optHeading, optRow, headHeading, headRow]) el.style.display = isVideo ? 'none' : ''
+    for (const el of [slotRow, optHeading, optRow, pitchHeading, pitchRow, headHeading, headRow]) el.style.display = isVideo ? 'none' : ''
     videoHeading.textContent = isVideo
       ? 'Yalnız video: düz bakarak başlayın, başı yavaşça önce bir yana sonra diğer yana tam profile kadar çevirin'
       : 'İsteğe bağlı kısa video'
@@ -626,10 +636,13 @@ export function buildUploadScreen(onReady) {
       poseWarning.textContent = videoFile ? '' : 'Model için bir video yükleyin.'
       return
     }
-    const reqFilled = REQUIRED_SLOTS.every(s => fileMap[s.id])
-    if (!reqFilled) {
+    const missing = MUST_UPLOAD_SLOTS.filter(s => !fileMap[s.id])
+    if (missing.length) {
       btn.classList.remove('ready')
-      poseWarning.textContent = ''
+      // Hiç fotoğraf yokken uyarı gösterme; başlanınca eksikleri say.
+      poseWarning.textContent = ALL_SLOTS.some(s => fileMap[s.id])
+        ? 'Eksik fotoğraf: ' + missing.map(s => s.label).join(', ')
+        : ''
       return
     }
     const filledSlots = ALL_SLOTS.filter(s => fileMap[s.id])
