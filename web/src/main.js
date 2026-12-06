@@ -11,6 +11,7 @@ import { exportJSON, exportGLB } from './export.js'
 import { exportPafta } from './pafta.js'
 import { MeasurementOverlay } from './measurements.js'
 import { DiffMap } from './diffmap.js'
+import { modelIdFromUrl, mountSavedList, saveModel } from './saved.js'
 import regions from '../../contract/nose_regions.json'
 
 // --- Renderer ---
@@ -128,6 +129,22 @@ function registerMesh(geometry, mesh = null) {
 // --- GLB yükleme ---
 const loader = new GLTFLoader()
 
+// Kayıtlı model açılınca mesh yüklendikten sonra uygulanacak araç değerleri
+let pendingValues = null
+
+function applyPendingValues() {
+  if (!pendingValues || !activeMesh) return
+  for (const [name, val] of Object.entries(pendingValues)) {
+    if (!(name in toolValues) || !Number.isFinite(val)) continue
+    toolValues[name] = val
+    setToolValue(name, val)
+  }
+  pendingValues = null
+  history.clear()
+  applyToMesh()
+  updateUndoBtn()
+}
+
 function loadGLB(url) {
   loader.load(
     url,
@@ -136,6 +153,7 @@ function loadGLB(url) {
       gltf.scene.traverse(obj => {
         if (obj.isMesh && !activeMesh) registerMesh(obj.geometry, obj)
       })
+      applyPendingValues()
     },
     undefined,
     (err) => console.error('GLB yüklenemedi:', err)
@@ -252,6 +270,21 @@ document.getElementById('btn-glb')?.addEventListener('click', () => {
 document.getElementById('btn-pafta')?.addEventListener('click', () => {
   exportPafta(renderer, scene, camera, faceCenter)
 })
+let currentLabel = ''
+document.getElementById('btn-save')?.addEventListener('click', async () => {
+  const id = modelIdFromUrl(currentModelUrl)
+  if (!id) { showToast('Kaydedilecek model yok.'); return }
+  const label = prompt('Kayıt etiketi (tam ad yerine kısa etiket önerilir, ör. "Hasta 3"):', currentLabel)
+  if (label === null) return
+  if (!label.trim()) { showToast('Etiket boş olamaz.'); return }
+  try {
+    const saved = await saveModel(id, label.trim().slice(0, 60), toolValues)
+    currentLabel = saved.label
+    showToast(`Kaydedildi: ${saved.label}`)
+  } catch (err) {
+    showToast(`Kaydedilemedi: ${err.message}`, 4000)
+  }
+})
 
 // --- Toast bildirimi ---
 const TOAST_STYLE = `
@@ -316,8 +349,10 @@ window.addEventListener('keydown', e => {
 })
 
 // --- Yükleme ekranı ---
-buildUploadScreen((data) => {
+function openModel(data) {
   currentModelUrl = data?.model_url ?? null
+  currentLabel = data?.label ?? ''
+  pendingValues = data?.values ?? null
 
   if (data?.anchors?.pronasale) {
     const [x, y, z] = data.anchors.pronasale
@@ -354,7 +389,7 @@ buildUploadScreen((data) => {
   if (data?.seconds?.total) {
     showToast(`Model hazır — ${data.seconds.total.toFixed(1)} sn`, 5000)
   } else {
-    showToast('Model yüklendi')
+    showToast(data?.label ? `Kayıt açıldı: ${data.label}` : 'Model yüklendi')
   }
   if (data?.warnings?.length) {
     setTimeout(() => showToast(`Uyarı: ${data.warnings.join(' · ')}`), 5000)
@@ -362,6 +397,12 @@ buildUploadScreen((data) => {
 
   camAnim.goTo('front', faceCenter)
   setViewActive('front')
+}
+
+const uploadScreen = buildUploadScreen(openModel)
+mountSavedList(uploadScreen, (data) => {
+  uploadScreen.remove()
+  openModel(data)
 })
 
 // --- Canlı saat ---

@@ -130,6 +130,74 @@ def difference(model_id: str, mesh: EditedMesh):
     return {"unit": "mm", "distance_mm": mm.tolist(), "max_mm": float(mm.max())}
 
 
+MODEL_ID = re.compile(r"[0-9a-f]{12}")
+
+
+def _model_dir(model_id: str) -> Path:
+    """Doğrulanmış model klasörü; geçersiz numara ya da GLB'siz klasör 404."""
+    if not MODEL_ID.fullmatch(model_id) or not (MODELS_DIR / model_id / "model.glb").is_file():
+        raise HTTPException(404, "Model bulunamadı.")
+    return MODELS_DIR / model_id
+
+
+class SavedModel(BaseModel):
+    # Kişisel veri: tam ad yerine kısa etiket ("Hasta 3", baş harfler) önerilir.
+    label: str = Field(min_length=1, max_length=60)
+    values: dict[str, FiniteFloat] = Field(default_factory=dict, max_length=64)
+
+
+@app.post("/api/models/{model_id}/save")
+def save_model(model_id: str, body: SavedModel):
+    """Etiketi ve araç değerlerini modelin yanına meta.json olarak yazar (HACK_DATA_DIR içinde)."""
+    folder = _model_dir(model_id)
+    meta = {"label": body.label.strip() or "Adsız", "values": body.values,
+            "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return {"id": model_id, **meta}
+
+
+@app.get("/api/models")
+def list_models():
+    """Kaydedilmiş (meta.json'u olan) modeller, en yeni önce."""
+    items = []
+    for meta_path in MODELS_DIR.glob("*/meta.json"):
+        if not MODEL_ID.fullmatch(meta_path.parent.name):
+            continue
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        items.append({"id": meta_path.parent.name, "label": meta.get("label", "Adsız"),
+                      "saved_at": meta.get("saved_at", "")})
+    return sorted(items, key=lambda item: item["saved_at"], reverse=True)
+
+
+@app.get("/api/models/{model_id}")
+def open_model(model_id: str):
+    """Kayıtlı modeli açmak için /api/reconstruct biçiminde yanıt + etiket ve araç değerleri."""
+    folder = _model_dir(model_id)
+    result, meta = {}, {}
+    for name, target in (("result.json", result), ("meta.json", meta)):
+        if (folder / name).is_file():
+            target.update(json.loads((folder / name).read_text(encoding="utf-8")))
+    return {"id": model_id, "model_url": f"/models/{model_id}/model.glb",
+            "anchors": result.get("anchors", {}), "warnings": [],
+            "label": meta.get("label", ""), "values": meta.get("values", {})}
+
+
+@app.delete("/api/models/{model_id}")
+def delete_model(model_id: str):
+    """Modeli ve kaydını diskten siler (yalnız bilinen dosyalar)."""
+    folder = _model_dir(model_id)
+    for name in ("model.glb", "result.json", "meta.json"):
+        (folder / name).unlink(missing_ok=True)
+    try:
+        folder.rmdir()
+    except OSError:
+        pass   # klasörde başka dosya varsa klasör kalır, model yine silinmiştir
+    return {"deleted": model_id}
+
+
 @app.post("/api/check")
 def check(request: Request, image: UploadFile = File(...), slot: str = Form(...)):
     """Her fotoğraf yüklenir yüklenmez çağrılır (F2). multipart: image, slot."""
@@ -199,4 +267,6 @@ def reconstruct(
     result["model_url"] = f"/models/{model_id}/model.glb"
     result["seconds"]["total"] = time.perf_counter() - t0
     result["seconds"] = {stage: round(seconds, 3) for stage, seconds in result["seconds"].items()}
+    # Kayıtlı modeli sonradan açabilmek için çapaları modelin yanında tut.
+    (dest.parent / "result.json").write_text(json.dumps({"anchors": result.get("anchors", {})}), encoding="utf-8")
     return result
