@@ -11,6 +11,7 @@ import { exportJSON, exportGLB } from './export.js'
 import { exportPafta } from './pafta.js'
 import { MeasurementOverlay } from './measurements.js'
 import { DiffMap } from './diffmap.js'
+import { PhotoOverlay } from './photoOverlay.js'
 import regions from '../../contract/nose_regions.json'
 
 // --- Renderer ---
@@ -68,6 +69,7 @@ const compare  = new CompareRenderer(renderer, scene, camera)
 const history  = new HistoryManager()
 const measure  = new MeasurementOverlay(scene, camera, renderer)
 const diffmap  = new DiffMap()
+const photoOverlay = new PhotoOverlay(scene)
 const faceCenter = new THREE.Vector3(0, 0.02, 0)
 
 // --- Deformasyon durumu ---
@@ -182,6 +184,9 @@ btnDiff?.addEventListener('click', () => {
 })
 
 btnNew?.addEventListener('click', () => location.reload())
+
+const btnPhoto = document.getElementById('btn-photo')
+btnPhoto?.addEventListener('click', () => photoOverlay.open())
 
 function updateUndoBtn() {
   if (btnUndo) btnUndo.disabled = !history.canUndo()
@@ -323,6 +328,10 @@ buildUploadScreen((data) => {
   }
   measure.setAnchors(anchors)
 
+  // Fotoğraf–model üst üste görünümü: sunucu her açının kamerasını ve görüntüsünü döndürür
+  photoOverlay.setViews(data?.photo_views)
+  if (btnPhoto) btnPhoto.disabled = !photoOverlay.available
+
   if (currentModelUrl) {
     loadGLB(currentModelUrl)
   } else {
@@ -376,5 +385,6 @@ function animate() {
   controls.update()
   compare.render(activeMesh)
   measure.tick()
+  photoOverlay.render()
 }
 animate()

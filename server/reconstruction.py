@@ -1,6 +1,7 @@
 """K1'in kafa ve kamera çıktısını dokulu GLB'ye dönüştürür."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -110,6 +111,42 @@ def profile_anchors(verts, anchors: dict) -> dict:
     if i is not None:
         out["labrale_sup"] = i
     return {name: (V[i] / 1000.0).tolist() for name, i in out.items()}
+
+
+PHOTO_VIEW_MAX_SIDE = 1024
+VIDEO_VIEW_LABELS = {"video_right": "Video karesi (sağ)", "video_left": "Video karesi (sol)"}
+PHOTO_VIEW_ORDER = ("front", "right45", "left45", "right90", "left90", "video_right", "video_left", "up", "down")
+
+
+def photo_views(cams, images) -> list[dict]:
+    """Fotoğraf–model üst üste görünümü için her açının kamerası ve görüntüsü.
+
+    Kamera ortografiktir: u = s·(R·X)x + tx, v = −s·(R·X)y + ty (piksel, v aşağı). Görüntü en uzun kenarı
+    PHOTO_VIEW_MAX_SIDE olacak şekilde küçültülür; s ve t aynı oranda ölçeklenir. Görüntü yalnız yanıtta
+    (base64 JPEG) gider, diske yazılmaz.
+    """
+    out = []
+    for cam in sorted(cams, key=lambda c: PHOTO_VIEW_ORDER.index(c["view"])
+                      if c["view"] in PHOTO_VIEW_ORDER else len(PHOTO_VIEW_ORDER)):
+        rgb = images.get(cam["view"])
+        R, s, t = np.asarray(cam["R"], dtype=np.float64), float(cam["s"]), np.asarray(cam["t"], dtype=np.float64)
+        if rgb is None or not (np.isfinite(R).all() and np.isfinite(t).all() and np.isfinite(s) and s > 0):
+            continue
+        h, w = rgb.shape[:2]
+        k = min(1.0, PHOTO_VIEW_MAX_SIDE / max(h, w))
+        if k < 1.0:
+            rgb = cv2.resize(rgb, (round(w * k), round(h * k)), interpolation=cv2.INTER_AREA)
+        ok, jpg = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            continue
+        out.append({
+            "view": cam["view"],
+            "label": VIEW_LABELS.get(cam["view"]) or VIDEO_VIEW_LABELS.get(cam["view"], cam["view"]),
+            "R": R.tolist(), "s": s * k, "t": (t[:2] * k).tolist(),
+            "width": int(rgb.shape[1]), "height": int(rgb.shape[0]),
+            "image": "data:image/jpeg;base64," + base64.b64encode(jpg.tobytes()).decode("ascii"),
+        })
+    return out
 
 
 def decode_photo(file):
@@ -427,6 +464,12 @@ class Reconstructor:
 
         started = perf_counter()
         write_model(dest, verts, self.faces, self.uv, texture, self.flame_idx)
+        try:
+            # Ek görünüm; hata verirse model yine teslim edilir, yalnız üst üste görünüm kapalı kalır.
+            overlay_views = photo_views(fit.cams, images)
+        except Exception as error:  # noqa: BLE001
+            print(f"[photo_views] atlandı: {type(error).__name__}", flush=True)
+            overlay_views = []
         return {
             "anchors": {
                 **{name: fit.verts[index].tolist() for name, index in self.anchor_ids.items()},
@@ -435,4 +478,5 @@ class Reconstructor:
             "seconds": {"check": checked, "fit": fit.seconds, "nose": nose_seconds,
                         "texture": textured, "glb": perf_counter() - started},
             "warnings": warnings + fit.warnings,
+            "photo_views": overlay_views,
         }
