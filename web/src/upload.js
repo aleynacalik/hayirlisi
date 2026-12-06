@@ -59,6 +59,33 @@ const OPTIONAL_SLOTS = [
     optional: true,
     allowPitch: true,
   },
+  {
+    id: 'right_side',
+    checkSlot: 'right_side',
+    label: 'Sağ Dik',
+    hint: 'İsteğe bağlı · 90° kulak/yan kafa',
+    icon: '⇥',
+    optional: true,
+    noFaceRequired: true,
+  },
+  {
+    id: 'left_side',
+    checkSlot: 'left_side',
+    label: 'Sol Dik',
+    hint: 'İsteğe bağlı · 90° kulak/yan kafa',
+    icon: '⇤',
+    optional: true,
+    noFaceRequired: true,
+  },
+  {
+    id: 'back',
+    checkSlot: 'back',
+    label: 'Kafa Arkası',
+    hint: 'İsteğe bağlı · arkadan 180°',
+    icon: '↺',
+    optional: true,
+    noFaceRequired: true,
+  },
 ]
 
 const ALL_SLOTS = [...REQUIRED_SLOTS, ...OPTIONAL_SLOTS]
@@ -191,9 +218,12 @@ const ALLOWED_YAW = {
   front:   [-35, 35],
   right45: [5, 85],
   left45:  [-85, -5],
-  right90: [25, 120],
-  left90:  [-120, -25],
-  up:      [-60, 60],
+  right90:    [25, 120],
+  left90:     [-120, -25],
+  right_side: [25, 120],
+  left_side:  [-120, -25],
+  back:       [-180, 180],
+  up:         [-60, 60],
   down:    [-60, 60],
 }
 
@@ -340,9 +370,16 @@ export function buildUploadScreen(onReady) {
     return card
   }
 
+  const headHeading = document.createElement('div')
+  headHeading.className = 'optional-heading'
+  headHeading.textContent = 'Kafa ve kulak tamamlama (isteğe bağlı · yüz algılama gerekmez)'
+  const headRow = document.createElement('div')
+  headRow.className = 'slot-row'
+
   REQUIRED_SLOTS.forEach(slot => slotRow.appendChild(createSlotCard(slot)))
-  OPTIONAL_SLOTS.forEach(slot => optRow.appendChild(createSlotCard(slot)))
-  filesPanel.append(slotRow, optHeading, optRow)
+  OPTIONAL_SLOTS.filter(s => !s.noFaceRequired).forEach(slot => optRow.appendChild(createSlotCard(slot)))
+  OPTIONAL_SLOTS.filter(s => s.noFaceRequired).forEach(slot => headRow.appendChild(createSlotCard(slot)))
+  filesPanel.append(slotRow, optHeading, optRow, headHeading, headRow)
 
   // --- İsteğe bağlı video (F13) ---
   // Fotoğraf kontrolünden (/api/check) bağımsızdır; yalnız 3D Model Oluştur'da gönderilir.
@@ -493,7 +530,7 @@ export function buildUploadScreen(onReady) {
     tabVideo.classList.toggle('active', isVideo)
     filesPanel.classList.toggle('hidden', isCam)
     // Yalnız video modunda fotoğraf alanları gizlenir; zorunlu açılar videodan seçilir.
-    for (const el of [slotRow, optHeading, optRow]) el.style.display = isVideo ? 'none' : ''
+    for (const el of [slotRow, optHeading, optRow, headHeading, headRow]) el.style.display = isVideo ? 'none' : ''
     videoHeading.textContent = isVideo
       ? 'Yalnız video: düz bakarak başlayın, başı yavaşça önce bir yana sonra diğer yana tam profile kadar çevirin'
       : 'İsteğe bağlı kısa video'
@@ -685,12 +722,12 @@ export function buildUploadScreen(onReady) {
       const visibleWarnings = filterWarnings(slot, rawWarnings, accepted)
 
       if (data.ok && accepted) {
-        const deg = typeof data.yaw === 'number' ? ` (${Math.abs(data.yaw).toFixed(0)}°)` : ''
+        const deg = (!slot.noFaceRequired && typeof data.yaw === 'number') ? ` (${Math.abs(data.yaw).toFixed(0)}°)` : ''
         addWarn(warningsEl, `Fotoğraf uygun${deg}`, true)
       }
       visibleWarnings.forEach(w => addWarn(warningsEl, w, false))
 
-      if (!data.ok && slot.optional) {
+      if (!data.ok && slot.optional && !slot.noFaceRequired) {
         addWarn(warningsEl, 'Yüz algılanmadı; daha hafif açı deneyin ya da olmadan devam edin', false)
       } else if (data.ok && !accepted) {
         const deg = typeof data.yaw === 'number' ? `${data.yaw.toFixed(0)}°` : 'belirsiz'

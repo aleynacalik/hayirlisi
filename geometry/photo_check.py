@@ -46,10 +46,68 @@ def _slot_from_yaw(yaw):
 
 def _friendly(slot):
     return {"front": "ön", "right45": "sağ çapraz", "left45": "sol çapraz",
-            "right90": "sağ profil", "left90": "sol profil"}.get(slot, slot)
+            "right90": "sağ profil", "left90": "sol profil",
+            "right_side": "sağ dik", "left_side": "sol dik", "back": "kafa arkası"}.get(slot, slot)
 
 
-def check_photo(rgb, slot, detector):
+def _check_head_by_segmenter(rgb, slot, segmenter):
+    """Sağ dik, sol dik ve kafa arkası kutucukları için yüz aramadan segmenter tabanlı kontrol."""
+    h, w = rgb.shape[:2]
+    seg = segmenter.segment(rgb)
+    fg = seg["face_hair"] if seg["face_hair"].any() else seg["head_fg"]
+    fg_ratio = float(fg.mean())
+    if fg_ratio < 0.04:
+        msg = (
+            "Fotoğrafta kafa görünmüyor, kafa arkasını kadraja ortalayarak çekin"
+            if slot == "back"
+            else "Fotoğrafta baş profili görünmüyor, başınızı kadraja ortalayarak tekrar çekin"
+        )
+        return dict(ok=False, slot_detected=None, yaw=None, warnings=[msg])
+
+    warnings = []
+    ys, xs = np.nonzero(fg)
+    x0, x1 = int(xs.min()), int(xs.max())
+    y0, y1 = int(ys.min()), int(ys.max())
+    head_ratio = float((y1 - y0) / max(h, 1))
+    if head_ratio < 0.22:
+        warnings.append("Baş kadrajda çok küçük, kameraya biraz yaklaşın")
+
+    crop = rgb[max(0, y0):min(h, y1 + 1), max(0, x0):min(w, x1 + 1)]
+    sharpness = 0.0
+    if crop.size:
+        gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+        gray = cv2.resize(gray, (256, 256))
+        m = float(gray.mean())
+        scale = 128.0 / max(m, 8.0)
+        gray_norm = np.clip(gray.astype(np.float64) * scale, 0.0, 255.0)
+        sharpness = float(cv2.Laplacian(gray_norm, cv2.CV_64F).var())
+        if sharpness < 25:
+            warnings.append("Fotoğraf bulanık, daha net bir fotoğraf çekin")
+        if m < 45:
+            warnings.append("Fotoğraf çok karanlık, daha aydınlık ortamda çekin")
+        elif m > 210:
+            warnings.append("Fotoğraf çok parlak, doğrudan ışıktan kaçının")
+
+    default_yaw = 180.0 if slot == "back" else (90.0 if slot == "right_side" else -90.0)
+    return dict(
+        ok=True,
+        slot_detected=slot,
+        yaw=default_yaw,
+        pitch=0.0,
+        face_ratio=round(head_ratio, 3),
+        sharpness=round(sharpness, 1),
+        warnings=warnings,
+    )
+
+
+def check_photo(rgb, slot, detector, segmenter=None):
+    # Yeni 3 kafa-tamamlama kutusu (sağ dik, sol dik, kafa arkası): yüz algılama zorunlu değil
+    if slot in ("right_side", "left_side", "back"):
+        if segmenter is not None:
+            return _check_head_by_segmenter(rgb, slot, segmenter)
+        default_yaw = 180.0 if slot == "back" else (90.0 if slot == "right_side" else -90.0)
+        return dict(ok=True, slot_detected=slot, yaw=default_yaw, pitch=0.0, warnings=[])
+
     warnings = []
     det = detector.detect(rgb)
     if det is None:

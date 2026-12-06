@@ -34,9 +34,13 @@ MODELS_DIR = DATA_DIR / "models"
 MODELS_DIR.mkdir(parents=True, exist_ok=True)   # StaticFiles klasor yoksa acilista patlar
 MOCK_GLB = MODELS_DIR / "_mock" / "model.glb"
 
-SLOTS = ("front", "right45", "left45", "right90", "left90")
+SLOTS = ("front", "right45", "left45", "right90", "left90", "right_side", "left_side", "back")
 # Ornek yanittaki isaret: sol capraz negatif (PLAN 3). Sag pozitif.
-SLOT_YAW = {"front": 0.0, "right45": 45.0, "left45": -45.0, "right90": 90.0, "left90": -90.0}
+SLOT_YAW = {
+    "front": 0.0, "right45": 45.0, "left45": -45.0,
+    "right90": 90.0, "left90": -90.0,
+    "right_side": 90.0, "left_side": -90.0, "back": 180.0,
+}
 MOCK_WARNING = "Sahte yanıt: gerçek analiz henüz bağlı değil"
 TEMPLATE_WARNING = "Önizleme: FLAME kafa şablonu gösteriliyor."
 
@@ -150,6 +154,9 @@ def reconstruct(
     left45: UploadFile | None = File(None),
     right90: UploadFile | None = File(None),
     left90: UploadFile | None = File(None),
+    right_side: UploadFile | None = File(None),
+    left_side: UploadFile | None = File(None),
+    back: UploadFile | None = File(None),
     up: UploadFile | None = File(None),
     down: UploadFile | None = File(None),
     video: UploadFile | None = File(None),
@@ -178,7 +185,9 @@ def reconstruct(
         }
     else:
         uploads = {"front": front, "right45": right45, "left45": left45,
-                   "right90": right90, "left90": left90, "up": up, "down": down}
+                   "right90": right90, "left90": left90,
+                   "right_side": right_side, "left_side": left_side, "back": back,
+                   "up": up, "down": down}
         try:
             result = pipeline.reconstruct(
                 {view: upload.file for view, upload in uploads.items() if upload is not None}, dest,

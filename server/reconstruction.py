@@ -13,7 +13,7 @@ from PIL import Image
 
 from geometry.segment import SEGMENTER_PATH, Segmenter
 from geometry.subdivide import loop_subdivide, vertex_parents
-from texture.ears import ear_texel_weight, ear_vertex_mask, fix_ear_texture
+from texture.ear import EarSynthesizer
 from texture.fill_head import fill_head
 from texture.glb import read_glb, write_glb
 from texture.make_flame_template import build_template
@@ -34,6 +34,8 @@ SUBDIVIDE_ITERATIONS = int(os.environ.get("HAYIRLISI_SUBDIVIDE", "2"))
 VIEW_LABELS = {
     "front": "Ön fotoğraf", "right45": "Sağ çapraz fotoğraf", "left45": "Sol çapraz fotoğraf",
     "right90": "Sağ profil fotoğrafı", "left90": "Sol profil fotoğrafı",
+    "right_side": "Sağ dik profil fotoğrafı", "left_side": "Sol dik profil fotoğrafı",
+    "back": "Kafa arkası fotoğrafı",
     "up": "Yukarıdan açı fotoğrafı", "down": "Aşağıdan açı fotoğrafı",
 }
 
@@ -178,6 +180,26 @@ def _connected_to_core(mask, core):
     return (labels == core_labels[0]).astype(np.uint8)
 
 
+def _confident_head_tex_mask(seg: dict[str, np.ndarray], h: int, w: int) -> np.ndarray:
+    """256x256 segmentasyon kenarındaki duvar/yaka bulaşmasını olasılık eşiği + ölçekli erozyonla temizler."""
+    fg_raw = seg["head_fg"].astype(np.uint8)
+    fg_conf = (
+        seg["head_fg"]
+        & (seg["head_fg_prob"] >= 0.65)
+        & (seg["bg_prob"] <= 0.25)
+        & (~(seg["body_skin"] & (seg["bg_prob"] > 0.12)))
+    ).astype(np.uint8)
+    if fg_conf.sum() < max(256, int(0.35 * fg_raw.sum())):
+        fg_conf = fg_raw
+    erode_px = int(np.clip(round(min(h, w) * 0.0065), 4, 12))
+    k_tex = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * erode_px + 1, 2 * erode_px + 1))
+    fg_er = cv2.erode(fg_conf, k_tex)
+    if fg_er.sum() < 256:
+        k_fb = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        fg_er = cv2.erode(fg_raw, k_fb)
+    return fg_er
+
+
 def prepare_view_masks(rgb, detection, camera, verts, faces=None, segmenter=None):
     """Ön-plan ve doku maskelerini çıkarır; MediaPipe multiclass segmenter varsa onu kullanır."""
     core, skin_matches, points = _skin_and_core(rgb, detection)
@@ -195,12 +217,19 @@ def prepare_view_masks(rgb, detection, camera, verts, faces=None, segmenter=None
         fg_raw = seg["head_fg"].astype(np.uint8)
         # Silüet maskesi (burun ince ayarı için aşındırılmamış, gerçek sınır)
         sil_mask = _connected_to_core(fg_raw, safe_core)
-        # Doku maskesi: 4-6 px aşındırma -> kenar duvar/arka plan bulaşmasını sıfırlar
-        erode_px = int(np.clip(round(min(h, w) * 0.0055), 4, 6))
-        k_tex = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * erode_px + 1, 2 * erode_px + 1))
-        fg_eroded = cv2.erode(fg_raw, k_tex)
+        # Doku maskesi: yüksek güven + çözünürlüğe ölçekli erozyon -> boyun/yaka/duvar bulaşmasını sıfırlar
+        fg_eroded = _confident_head_tex_mask(seg, h, w)
         fg_tex = _connected_to_core(fg_eroded, safe_core)
-        return dict(core=safe_core, skin=skin_matches, fg_tex=fg_tex, sil=sil_mask, seg_mode=True)
+        if fg_tex.sum() < 256:
+            fg_tex = _connected_to_core(fg_raw, safe_core)
+        # Kulak koruması için yüz-ten maskesi ve Lab saç-ten ayrımı için yumuşak saç olasılığı
+        k_face = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        face_skin_tex = cv2.erode(seg["face_skin"].astype(np.uint8), k_face) != 0
+        hair_prob = np.clip(seg["hair_prob"] / np.maximum(seg["head_fg_prob"], 1e-4), 0.0, 1.0).astype(np.float32)
+        return dict(
+            core=safe_core, skin=skin_matches, fg_tex=fg_tex, sil=sil_mask,
+            face_skin=face_skin_tex, hair_prob=hair_prob, seg_mode=True,
+        )
 
     fg_tex, fg_sil = _grabcut_foreground(rgb, safe_core, outline, points)
     sil_mask = _connected_to_core((fg_sil | (outline & skin_matches)).astype(np.uint8), safe_core)
@@ -222,6 +251,123 @@ def finalize_texture_mask(cache, camera, verts, faces=None):
         return _connected_to_core(combined, cache["core"])
     combined = (cache["core"] | (outline & (cache["skin"] | cache["fg_tex"]))).astype(np.uint8)
     return _connected_to_core(combined, cache["core"])
+
+
+def _largest_component(mask: np.ndarray) -> np.ndarray:
+    """En büyük bağlı bileşeni döndürür (uzaktaki gürültü/kişi parçalarını atar)."""
+    u8 = mask.astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(u8, connectivity=8)
+    if count <= 1:
+        return u8 != 0
+    best = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    return labels == best
+
+
+def _fit_silhouette_camera(verts: np.ndarray, view: str, seg: dict[str, np.ndarray], img_wh: tuple[int, int]):
+    """Yüz noktası aranmayan sağ dik, sol dik ve kafa arkası fotoğraflarını FLAME silüetine hizalar."""
+    from scipy.spatial.transform import Rotation
+
+    is_right = view in ("right90", "right_side")
+    yaw = 180.0 if view == "back" else (90.0 if is_right else -90.0)
+    R = Rotation.from_euler("y", yaw, degrees=True).as_matrix().astype(np.float64)
+    w, h = img_wh
+
+    y_min, y_max = float(verts[:, 1].min()), float(verts[:, 1].max())
+    z_min, z_max = float(verts[:, 2].min()), float(verts[:, 2].max())
+    y_span = max(y_max - y_min, 1e-4)
+    z_span = max(z_max - z_min, 1e-4)
+    y_rel = (verts[:, 1] - y_min) / y_span
+    z_rel = (verts[:, 2] - z_min) / z_span
+
+    if view == "back":
+        fg = seg["hair"] | seg["face_skin"]
+        if fg.mean() < 0.02:
+            fg = seg["head_fg"]
+        if fg.mean() < 0.02:
+            return None
+        fg = _largest_component(fg)
+        ys, xs = np.nonzero(fg)
+        y_top = float(ys.min())
+        y_bot = float(ys.max())
+        # Uzun saç aşağı sarksa bile kafa genişliğini üst kafa bandından güvenle ölç (2 tur)
+        upper = ys <= (y_top + 0.55 * max(y_bot - y_top, 1.0))
+        x_lo, x_hi = float(np.percentile(xs[upper], 1)), float(np.percentile(xs[upper], 99))
+        w_est = max(x_hi - x_lo, 20.0)
+        head_band = (ys >= y_top + 0.12 * w_est) & (ys <= y_top + 0.95 * w_est)
+        if head_band.sum() >= 64:
+            x_lo, x_hi = float(np.percentile(xs[head_band], 1)), float(np.percentile(xs[head_band], 99))
+            w_est = max(x_hi - x_lo, 20.0)
+
+        head_v = verts[y_rel > 0.38]
+        c = head_v @ R.T
+        u_min, u_max = float(np.percentile(c[:, 0], 1)), float(np.percentile(c[:, 0], 99))
+        v_top = float((-c[:, 1]).min())
+        v_nape = float((-c[:, 1]).max())
+        s_width = (w_est * 0.99) / max(u_max - u_min, 1e-4)
+
+        # Kısa/orta saçta ense derisi (body_skin) görünüyorsa saç alt sınırını doğal enseye (y_rel≈0.38) hizala;
+        # böylece arka saç boyun altına/yakaya kadar sarkmaz. Uzun saçta yalnız kafa genişliği kullanılır.
+        s = s_width
+        if seg["hair"].mean() >= 0.02 and seg["body_skin"].mean() >= 0.008:
+            hy, hx = np.nonzero(_largest_component(seg["hair"]))
+            by, _ = np.nonzero(seg["body_skin"])
+            h_bot = float(np.percentile(hy, 96))
+            # Ense derisi saçın altında görünüyorsa kısa/orta saçtır
+            if float(np.percentile(by, 60)) > h_bot - 0.12 * w_est:
+                h_span = h_bot - y_top
+                if 0.80 * w_est <= h_span <= 1.45 * w_est:
+                    s_nape = h_span / max(v_nape - v_top, 1e-4)
+                    s = 0.45 * s_width + 0.55 * s_nape
+
+        tx = 0.5 * (x_lo + x_hi) - s * 0.5 * (u_min + u_max)
+        ty = (y_top + 0.015 * w_est) - s * v_top
+    else:
+        # 90° tam yan profil: öncelikle saç hacminden etkilenmeyen face_skin (alın-burun-çene-kulak) ile hizala
+        fmask = seg["face_skin"]
+        if fmask.mean() >= 0.015:
+            fmask = _largest_component(fmask)
+            ys, xs = np.nonzero(fmask)
+            # Yanlış yöne dönük (ters) profil yüklenmişse kafa/saç ters yapışmasın
+            if seg["hair"].mean() >= 0.025:
+                hx_mean = float(np.nonzero(seg["hair"])[1].mean())
+                fx_mean = float(xs.mean())
+                if is_right and (fx_mean < hx_mean - 0.08 * w):
+                    return None
+                if (not is_right) and (fx_mean > hx_mean + 0.08 * w):
+                    return None
+            fx0, fx1 = float(xs.min()), float(xs.max())
+            fy0, fy1 = float(ys.min()), float(ys.max())
+            face_v = verts[(y_rel >= 0.34) & (y_rel <= 0.84) & (z_rel >= 0.34)]
+            c = face_v @ R.T
+            u_min, u_max = float(c[:, 0].min()), float(c[:, 0].max())
+            v_min, v_max = float((-c[:, 1]).min()), float((-c[:, 1]).max())
+            sv = (fy1 - fy0) / max(v_max - v_min, 1e-4)
+            su = (fx1 - fx0) / max(u_max - u_min, 1e-4)
+            s = 0.65 * sv + 0.35 * su
+            ty = 0.5 * (fy0 + fy1) - s * 0.5 * (v_min + v_max)
+            # Ön profil ucuna (burun/yüz önü) ve merkeze dengeli hizala -> kulak gerçek kulağa oturur
+            tx_ctr = 0.5 * (fx0 + fx1) - s * 0.5 * (u_min + u_max)
+            tx_front = (fx1 - s * u_max) if is_right else (fx0 - s * u_min)
+            tx = 0.5 * tx_ctr + 0.5 * tx_front
+        else:
+            fg = seg["face_hair"] if seg["face_hair"].mean() >= 0.02 else seg["head_fg"]
+            if fg.mean() < 0.02:
+                return None
+            fg = _largest_component(fg)
+            ys, xs = np.nonzero(fg)
+            x0, x1 = float(xs.min()), float(xs.max())
+            y0, y1 = float(ys.min()), float(ys.max())
+            head_v = verts[y_rel > 0.36]
+            c = head_v @ R.T
+            u_min, u_max = float(c[:, 0].min()), float(c[:, 0].max())
+            v_min, v_max = float((-c[:, 1]).min()), float((-c[:, 1]).max())
+            s = min((x1 - x0) / max(u_max - u_min, 1e-4), (y1 - y0) / max(v_max - v_min, 1e-4)) * 0.95
+            tx = 0.5 * (x0 + x1) - s * 0.5 * (u_min + u_max)
+            ty = (y0 + 0.02 * (y1 - y0)) - s * v_min
+
+    if not (np.isfinite(s) and s > 0 and np.isfinite(tx) and np.isfinite(ty)):
+        return None
+    return dict(view=view, R=R, t=np.array([tx, ty, 0.0], dtype=np.float64), s=float(s), img_wh=(w, h))
 
 
 def texture_mask(rgb, detection, camera, verts, faces=None):
@@ -254,19 +400,20 @@ class Reconstructor:
             raise ValueError("UV şablonu FLAME topolojisiyle uyuşmuyor. Şablonu yeniden üretin.")
         with np.load(atlas_path, allow_pickle=False) as data:
             self.atlas = TexelMap(data["triangle"], data["barycentric"])
-        canon_verts = self.fitter.flame.template.detach().cpu().numpy().astype(np.float32)[self.flame_idx]
-        self.tshirt = TShirtOverlay.build(self.atlas, self.faces, canon_verts)
-        # Kulak kepçesi köşeleri (FLAME şablonundan bir kez) ve dokudaki karşılığı
-        template = self.fitter.flame.template.detach().cpu().numpy()
-        self.ear_texel_w = ear_texel_weight(
-            self.atlas, self.faces, self.flame_idx, ear_vertex_mask(template, self.anchor_ids["nasion"]))
+        flame_template = self.fitter.flame.template.detach().cpu().numpy().astype(np.float32)
+        self.canon_verts = flame_template[self.flame_idx]
+        self.tshirt = TShirtOverlay.build(self.atlas, self.faces, self.canon_verts)
+        self.ear_synth = EarSynthesizer.build(
+            self.atlas, self.faces, self.canon_verts, flame_template, self.fitter.flame.faces,
+            flame_idx=self.flame_idx,
+        )
 
     def check(self, file, slot):
         from geometry.photo_check import check_photo
 
         rgb = decode_photo(file)
         with self.lock:
-            return check_photo(rgb, slot, self.detector)
+            return check_photo(rgb, slot, self.detector, segmenter=self.segmenter)
 
     def yaw(self, detection) -> float:
         """Baş yaw'ı (derece); işaret landmarks.yaw_deg ile aynı: + = sağ çapraz."""
@@ -280,19 +427,27 @@ class Reconstructor:
 
         images = {}
         observations = {}
+        sil_only_images = {}  # Kafa arkası (back) ve yüz noktası bulunamayan 90° profiller (yalnız doku)
         warnings = []
         with self.lock:
             started = perf_counter()
             for view, file in files.items():
                 try:
                     rgb = decode_photo(file)
-                    detection = self.detector.detect(rgb)
-                    if detection is None:
-                        raise BadPhoto("Yüz bulunamadı")
                 except BadPhoto as error:
-                    message = f"{VIEW_LABELS[view]}: {error}"
+                    message = f"{VIEW_LABELS.get(view, view)}: {error}"
                     if view == "front":
                         raise BadPhoto(message) from error
+                    warnings.append(message)
+                    continue
+                if view in ("right_side", "left_side", "back"):
+                    sil_only_images[view] = rgb
+                    continue
+                detection = self.detector.detect(rgb)
+                if detection is None:
+                    message = f"{VIEW_LABELS.get(view, view)}: Yüz bulunamadı"
+                    if view == "front":
+                        raise BadPhoto(message)
                     warnings.append(message)
                     continue
                 images[view] = rgb
@@ -396,36 +551,88 @@ class Reconstructor:
                 warnings.append("Burun ince ayarı uygulanamadı. İlk yüz modeli kullanıldı.")
 
         started = perf_counter()
-        # Kamerası zayıf hizalanmış isteğe bağlı ek açılar (ör. 90° profil) burun dokusunda çiftleme yapmasın.
-        tex_cams = [
-            c for c in fit.cams
-            if c["view"] in SLOT_NAMES or fit.reproj_px.get(c["view"], {}).get("nose", 0.0) <= 6.5
-        ]
+        # Kamerası zayıf hizalanmış ek açılar (ör. 90°/video) yüz/burun dokusunda çiftleme yapmasın.
+        def _keep_tex_cam(c):
+            v = c["view"]
+            if v in SLOT_NAMES:
+                return True
+            rep = fit.reproj_px.get(v, {})
+            nose_err = rep.get("nose", 0.0)
+            all_err = rep.get("all", 0.0)
+            if v in ("right90", "left90") or abs(float(np.asarray(c["R"])[2, 0])) >= 0.85:
+                return nose_err <= 5.5 and all_err <= 7.5
+            return nose_err <= 3.8 and all_err <= 5.0
+
+        tex_cams = [c for c in fit.cams if _keep_tex_cam(c)]
         if not tex_cams:
             tex_cams = fit.cams
         flame_faces = self.fitter.flame.faces
+        tex_images = dict(fit.images)
         masks = {
             c["view"]: finalize_texture_mask(mask_caches[c["view"]], c, fit.verts, faces=flame_faces)
             for c in tex_cams
         }
+        face_masks = {
+            c["view"]: mask_caches[c["view"]].get("face_skin")
+            for c in tex_cams
+            if mask_caches[c["view"]].get("face_skin") is not None
+        }
+        hair_probs = {
+            c["view"]: mask_caches[c["view"]].get("hair_prob")
+            for c in tex_cams
+            if mask_caches[c["view"]].get("hair_prob") is not None
+        }
+
+        # Kafa arkası (back) ve Sağ/Sol Dik: nokta-hizalı 90° yoksa segmenter silüetiyle hizalanıp yalnız
+        # yan-arka kafa/saç bölgesini boyar (burun/göz/ön yanağa kesinlikle dokunmaz).
+        existing_views = {c["view"] for c in tex_cams}
+        if sil_only_images and self.segmenter is not None:
+            for sview, srgb in sil_only_images.items():
+                if sview == "right_side" and "right90" in existing_views:
+                    continue
+                if sview == "left_side" and "left90" in existing_views:
+                    continue
+                sh, sw = srgb.shape[:2]
+                with self.lock:
+                    seg = self.segmenter.segment(srgb)
+                scam = _fit_silhouette_camera(fit.verts, sview, seg, (sw, sh))
+                if scam is None:
+                    continue
+                scam["silhouette"] = True
+                fg_er = _largest_component(_confident_head_tex_mask(seg, sh, sw)).astype(np.uint8)
+                tex_cams.append(scam)
+                tex_images[sview] = srgb
+                masks[sview] = fg_er
+                k_face = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+                face_masks[sview] = cv2.erode(seg["face_skin"].astype(np.uint8), k_face) != 0
+                hair_probs[sview] = np.clip(
+                    seg["hair_prob"] / np.maximum(seg["head_fg_prob"], 1e-4), 0.0, 1.0
+                ).astype(np.float32)
 
         verts = fit.verts[self.flame_idx]
+        blend_meta = {}
         texture, visible = blend_textures(
-            verts, self.faces, self.atlas, tex_cams, fit.images, masks, flame_idx=self.flame_idx,
+            verts, self.faces, self.atlas, tex_cams, tex_images, masks,
+            flame_idx=self.flame_idx, face_masks=face_masks or None,
+            hair_probs=hair_probs or None, canon_verts=self.canon_verts, meta=blend_meta,
         )
         if not visible.any():
             raise BadPhoto("Fotoğraflar modele yansıtılamadı. Yüzü kadrajın ortasına alıp tekrar deneyin.")
-        # Kulak: saç/duvar düşen pikselleri ele; elenen ve görünmeyen kulağı (saç rengiyle dolmasın diye)
-        # görünen en yakın kulak dokusundan ya da ten renginden tamamla. Hata olursa doku olduğu gibi kalır.
-        try:
-            texture, visible, ear_stats = fix_ear_texture(
-                texture, visible, verts, self.faces, self.atlas, self.ear_texel_w)
-            print(f"[ear] piksel={ear_stats['ear']} elenen={ear_stats['gated']} tamamlanan={ear_stats['painted']}",
-                  flush=True)
-        except Exception as error:  # noqa: BLE001
-            print(f"[ear] atlandı: {type(error).__name__}", flush=True)
         # Fotoğrafta görünmeyen kafa tepesi, arkası ve enseyi 3D saç dokusuyla yumuşakça tamamla.
-        texture = fill_head(texture, visible, verts=verts, faces=self.faces, atlas=self.atlas)
+        texture = fill_head(
+            texture, visible, verts=verts, faces=self.faces, atlas=self.atlas,
+            hair_mask=blend_meta.get("hair_mask"),
+        )
+        # Her iki kulağı 3B geometriye %100 hizalı sıcak alt-yüzey AO + eğrilik + yerel yanak teniyle tamamla.
+        texture = self.ear_synth.apply(
+            texture,
+            visible,
+            fit.verts,
+            self.flame_idx,
+            hair_mask=blend_meta.get("hair_mask"),
+            hair_prob=blend_meta.get("hair_prob"),
+            ear_shift=blend_meta.get("ear_shift"),
+        )
         # Kalıp modelin boyun altı ve omuz kısmına her örnekte sabit siyah bisiklet yaka tişört giydir.
         texture = self.tshirt.apply(texture)
         # Burun deliğinin içi fotoğraflarda görünmez; ten rengiyle dolup ışıkta parlamasın.

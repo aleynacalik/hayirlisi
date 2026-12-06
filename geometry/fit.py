@@ -69,6 +69,23 @@ class Fitter:
     def __init__(self, device=None):
         self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.flame = FlameLinear(device=self.dev)
+        with torch.no_grad():
+            t_v = self.flame.template
+            y_min, y_max = t_v[:, 1].min(), t_v[:, 1].max()
+            z_min, z_max = t_v[:, 2].min(), t_v[:, 2].max()
+            y_r = (t_v[:, 1] - y_min) / (y_max - y_min).clamp_min(1e-6)
+            z_r = (t_v[:, 2] - z_min) / (z_max - z_min).clamp_min(1e-6)
+            x_head = t_v[y_r > 0.45, 0].abs().max().clamp_min(1e-6)
+            x_h = t_v[:, 0].abs() / x_head
+            self._ear_z_idx = torch.nonzero(
+                (x_h >= 0.82) & (y_r >= 0.48) & (y_r <= 0.65) & (z_r >= 0.35) & (z_r <= 0.48),
+                as_tuple=False,
+            ).squeeze(1)
+            self._face_z_idx = torch.nonzero(
+                (x_h <= 0.45) & (y_r >= 0.45) & (y_r <= 0.68) & (z_r >= 0.72),
+                as_tuple=False,
+            ).squeeze(1)
+            self._t_dz_ear = (t_v[self._face_z_idx, 2].mean() - t_v[self._ear_z_idx, 2].mean()).detach()
         self.emb = Embedded(self.flame.faces, device=self.dev)
         self._lm_index = {int(m): i for i, m in enumerate(self.emb.mp_idx)}
         self.nose_emb = None
@@ -119,6 +136,8 @@ class Fitter:
         beta = torch.zeros(1, N_BETA, device=dev, requires_grad=True)
         psi = torch.zeros(1, N_PSI, device=dev, requires_grad=True)
         nose_w = torch.where(self.emb.nose, NOSE_W, 1.0).to(dev)
+        beta_w = torch.ones(N_BETA, device=dev)
+        beta_w[20:] = 3.0
         px_scale = 10.0                                          # 10 px hata ≈ 1 birim
 
         def rot(rvec):
@@ -146,12 +165,16 @@ class Fitter:
             uv, c = project(P, R, logs.exp(), trans)
             n = self.emb.normals(V)[0]
             nz = torch.einsum("kij,pj->kpi", R, n)[..., 2]       # kameraya bakan bileşen
-            vis = (0.3 + nz).clamp(0.0, 1.0).detach()            # arka taraf noktaları az ağırlık
+            vis = (nz + 0.05).clamp(0.0, 1.0).detach()           # arka taraf kapalı noktaları dışla
             w = vis * nose_w[None]
             err = ((uv - target) / px_scale).pow(2).sum(-1)      # (K,105)
-            loss = (w * err).sum() / w.sum()
+            loss = (w * err).sum() / w.sum().clamp_min(1e-6)
             if use_shape:
-                loss = loss + LAMBDA_BETA * beta.pow(2).sum() + LAMBDA_PSI * psi.pow(2).sum()
+                reg_beta = LAMBDA_BETA * (beta_w * beta.pow(2)).sum()
+                reg_psi = LAMBDA_PSI * psi.pow(2).sum()
+                dz_ear = V[0, self._face_z_idx, 2].mean() - V[0, self._ear_z_idx, 2].mean()
+                reg_depth = 0.12 * ((dz_ear - self._t_dz_ear) / 0.010).pow(2)
+                loss = loss + reg_beta + reg_psi + reg_depth
             return loss, uv
 
         opt = torch.optim.Adam([
@@ -234,9 +257,11 @@ class Fitter:
             c = P @ R.T
             uv = torch.stack([s * c[:, 0] + trans[0], -s * c[:, 1] + trans[1]], -1)
             nz = (n @ R.T)[:, 2]
-            vis = (0.2 + nz).clamp(0.0, 1.0).detach()
+            vis = (nz + 0.08).clamp(0.0, 1.0).detach()
             w = vis * nose_w
-            err = ((uv - target) / px_scale).pow(2).sum(-1)
+            sq = ((uv - target) / px_scale).pow(2).sum(-1)
+            d_norm = sq.clamp_min(1e-12).sqrt()
+            err = torch.where(d_norm <= 1.0, sq, 2.0 * d_norm - 1.0)
             loss = (w * err).sum() / w.sum().clamp_min(1e-6)
             loss.backward()
             opt.step()
