@@ -192,8 +192,8 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
             continue
         R, s, t = np.asarray(cam["R"], dtype=np.float64), float(cam["s"]), np.asarray(cam["t"], dtype=np.float64)
         yaw = yaw_deg(R)
-        # Burun sırtı karşı yanağın önüne ancak ~48° ve üstünde temiz çıkar
-        if abs(yaw) < 48.0:
+        # 56° altında alın/üst dudak silüetinde karşı kaş ve yanak öne çıkarak sahte kayma üretir
+        if abs(yaw) < 56.0:
             continue
         dir_sign = 1.0 if yaw > 0 else -1.0
         H, W = rgb.shape[:2]
@@ -295,7 +295,7 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
             o_u = float(np.median(offset_px[upper_anc]))
             v_l = float(np.median(v_rows[lower_anc]))
             o_l = float(np.median(offset_px[lower_anc]))
-            slope = (o_l - o_u) / max(v_l - v_u, 1e-6)
+            slope = float(np.clip((o_l - o_u) / max(v_l - v_u, 1e-6), -0.09, 0.09))
             shift_line = o_u + slope * (v_rows - v_u)
         elif (upper_anc | lower_anc).sum() >= 3:
             shift_line = np.full(M, float(np.median(offset_px[upper_anc | lower_anc])), dtype=np.float64)
@@ -303,21 +303,15 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
             # Çapa yoksa burun profilini körlemesine kaydırma
             continue
 
-        du_raw = offset_px - shift_line
-        # Burun sırtı birebir korunur (sigma=2.2, *0.66).
-        # Uç tepesinde: sigma=1.75; uç kısaysa/basıksa (du < 0) içeri tam yuvarlanmaya izin (*0.98),
-        # uzunsa/sivriyse (du >= 0) mevcut 0.80 ayarı korunur.
-        du_bridge = gaussian_filter1d(du_raw, sigma=2.2, mode="nearest") * 0.66
-        du_tip_g = gaussian_filter1d(du_raw, sigma=1.75, mode="nearest")
-        du_tip = np.where(du_tip_g < 0.0, du_tip_g * 0.98, du_tip_g * 0.80)
-        w_tip = np.clip((v_rows - (v_tip - 0.20 * h_nose)) / max(0.20 * h_nose, 1e-6), 0.0, 1.0)
-        w_tip = w_tip * w_tip * (3.0 - 2.0 * w_tip)
-        du_smooth = (1.0 - w_tip) * du_bridge + w_tip * du_tip
-        max_du = max(6.0, 0.0060 * s)
-        du_clean = np.clip(du_smooth, -max_du, max_du)
+        # 56°–68° ara yan açılarda alın/üst dudak kenarına karşı kaş/yanak karışabileceği için
+        # shift_line'ı ±2.0 mm ile sınırla (sahte +5 mm uç uzamasını tamamen engeller!).
+        if abs(yaw) < 68.0:
+            max_sh = max(2.5, 0.0020 * s)
+            shift_line = np.clip(shift_line, -max_sh, max_sh)
 
-        # Yatay silüet hedeflerini burun ucu tepesinin hemen altında (~2 mm) bitir:
-        # alt yuvarlağı öne itip "kesik düz duvar + 90° köşe" yapmaz, uç tepesini de bastırmaz!
+        du_raw = offset_px - shift_line
+
+        # Önce burun ucu çıkıklık farkını ve fotoğrafın kendi kütlük/yuvarlaklık oranını ölç
         use_rows = np.flatnonzero(
             is_nose_row
             & (v_rows <= v_tip + 0.14 * max(v_sub - v_tip, 4.0))
@@ -327,13 +321,10 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
         if len(use_rows) < 9:
             continue
 
-        # 1) Burun ucu çıkıklık farkı (mm)
         tip_meas = use_rows[v_rows[use_rows] >= v_tip - 0.18 * h_nose]
         cur_tip_du = float(np.median(du_raw[tip_meas])) * 1000.0 / max(s, 1e-6) if len(tip_meas) else 0.0
         tip_du_samples.append(cur_tip_du)
 
-        # 2) Fotoğrafın kendi burun ucu kütleşme/yuvarlaklık ölçümü (uzunluk aynı olsa bile çalışır!):
-        # Uç tepesinden 4.5 mm yukarı ve 3.5 mm aşağıda profilin geriye düşüşünü şablonla kıyasla.
         r_curv = 0.0
         tip_win = (
             valid_row
@@ -356,10 +347,23 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
                                  + (u_m_curve[jm] - float(np.interp(vm + d_dn, tw_v, u_m_curve))))
                 if sm_drop > 1.5:
                     blunt_ratio = sp_drop / sm_drop
-                    # blunt_ratio < 0.88 -> fotoğraftaki uç şablondan belirgin daha yuvarlak/küt/basık
                     r_curv = float(np.clip((0.88 - blunt_ratio) / 0.32, 0.0, 1.0))
         r_du = float(np.clip((-cur_tip_du - 0.20) / 2.0, 0.0, 1.0))
-        round_samples.append(max(r_curv, r_du))
+        cur_round = max(r_curv, r_du)
+        round_samples.append(cur_round)
+
+        # Burun sırtı birebir korunur (sigma=2.2, *0.66).
+        # Uç tepesinde: sigma=1.75; uç yuvarlak/küt ölçüldüyse (cur_round > 0) dışa sivriltme baskılanır,
+        # içeri basılma tam açılır (*0.98); sivri burunlarda (cur_round = 0) 0.80 aynen korunur.
+        du_bridge = gaussian_filter1d(du_raw, sigma=2.2, mode="nearest") * 0.66
+        du_tip_g = gaussian_filter1d(du_raw, sigma=1.75, mode="nearest")
+        pos_scale = 0.80 * (1.0 - 0.65 * cur_round)
+        du_tip = np.where(du_tip_g < 0.0, du_tip_g * 0.98, du_tip_g * pos_scale)
+        w_tip = np.clip((v_rows - (v_tip - 0.20 * h_nose)) / max(0.20 * h_nose, 1e-6), 0.0, 1.0)
+        w_tip = w_tip * w_tip * (3.0 - 2.0 * w_tip)
+        du_smooth = (1.0 - w_tip) * du_bridge + w_tip * du_tip
+        max_du = max(6.0, 0.0060 * s)
+        du_clean = np.clip(du_smooth, -max_du, max_du)
 
         sil_cams.add(k)
         for j in use_rows:
