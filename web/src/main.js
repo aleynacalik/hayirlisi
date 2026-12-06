@@ -30,12 +30,15 @@ const camera = new THREE.PerspectiveCamera(45, 1, 0.001, 10)
 camera.position.set(0, 0, 0.35)
 
 // --- Işıklar (aydınlık doğal stüdyo) ---
-const ambient = new THREE.AmbientLight(0xffffff, 0.8)
+// Three r155+ ışık şiddetleri fiziksel birimdedir; eski 0.8/1.2/0.4 değerleri ten dokusunu ekranda ~%24
+// karartıyordu (ölçüm: ön yanak ekran/doku oranı 0.76). Bu değerlerle ön ve 45° görünümde oran ~0.97–0.98,
+// hafif gölge korunur (en koyu %10: 0.88), patlayan piksel yok. Doku zaten fotoğraftan alınan renktir.
+const ambient = new THREE.AmbientLight(0xffffff, 1.8)
 scene.add(ambient)
-const key = new THREE.DirectionalLight(0xffffff, 1.2)
+const key = new THREE.DirectionalLight(0xffffff, 1.4)
 key.position.set(0.5, 1, 1)
 scene.add(key)
-const fill = new THREE.DirectionalLight(0xffffff, 0.4)
+const fill = new THREE.DirectionalLight(0xffffff, 0.5)
 fill.position.set(-1, 0, 0.5)
 scene.add(fill)
 
