@@ -328,6 +328,15 @@ class Reconstructor:
             nose_seconds = perf_counter() - started
             if np.isfinite(refined.verts).all():
                 fit = refined
+                ni = getattr(refined, "nose_info", {}) or {}
+                from geometry.landmarks import yaw_deg as _yaw_deg
+                yaws_dbg = {c["view"]: round(float(_yaw_deg(c["R"])), 1) for c in fit.cams}
+                print(
+                    f"[nose] yaws={yaws_dbg} n_sil={ni.get('n_sil_pts', 0)} "
+                    f"tip_du={ni.get('tip_du_mm', 0.0):+.2f}mm round={ni.get('round_w', 0.0):.2f} "
+                    f"max_move={ni.get('max_move_mm', 0.0):.2f}mm",
+                    flush=True,
+                )
             else:
                 warnings.append("Burun ince ayarı uygulanamadı. İlk yüz modeli kullanıldı.")
 
