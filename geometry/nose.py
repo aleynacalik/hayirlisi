@@ -357,12 +357,12 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
         # içeri basılma tam açılır (*0.98); sivri burunlarda (cur_round = 0) 0.80 aynen korunur.
         du_bridge = gaussian_filter1d(du_raw, sigma=2.2, mode="nearest") * 0.66
         du_tip_g = gaussian_filter1d(du_raw, sigma=1.75, mode="nearest")
-        pos_scale = 0.92 * (1.0 - 0.55 * cur_round)
+        pos_scale = 1.05 * (1.0 - 0.55 * cur_round)
         du_tip = np.where(du_tip_g < 0.0, du_tip_g * 0.98, du_tip_g * pos_scale)
         w_tip = np.clip((v_rows - (v_tip - 0.20 * h_nose)) / max(0.20 * h_nose, 1e-6), 0.0, 1.0)
         w_tip = w_tip * w_tip * (3.0 - 2.0 * w_tip)
         du_smooth = (1.0 - w_tip) * du_bridge + w_tip * du_tip
-        max_du = max(6.8, 0.0068 * s)
+        max_du = max(7.5, 0.0075 * s)
         du_clean = np.clip(du_smooth, -max_du, max_du)
 
         sil_cams.add(k)
