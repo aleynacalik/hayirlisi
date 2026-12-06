@@ -187,9 +187,14 @@ function updateUndoBtn() {
 }
 
 // --- Görünüm çubuğu ---
-const { bar: viewBar, setActive: setViewActive } = buildViewBar((viewId) => {
-  camAnim.goTo(viewId, faceCenter)
-})
+const { bar: viewBar, setActive: setViewActive, isAutoMode } = buildViewBar(
+  (viewId) => {
+    camAnim.goTo(viewId, faceCenter)
+  },
+  (auto) => {
+    showToast(auto ? 'Otomatik açı: araç seçince önerilen açıya geçer' : 'Manuel açı: seçtiğin açıda sabit kalır', 2500)
+  }
+)
 viewBar.style.display = 'none'
 
 // --- Araç paneli ---
@@ -209,7 +214,7 @@ const { panel: toolPanel, getValues, resetAll: panelResetAll, setToolValue } = b
     updateUndoBtn()
   },
   (name, viewId) => {
-    if (viewId) { setViewActive(viewId); camAnim.goTo(viewId, faceCenter) }
+    if (viewId && isAutoMode()) { setViewActive(viewId); camAnim.goTo(viewId, faceCenter) }
   }
 )
 toolPanel.style.display = 'none'
