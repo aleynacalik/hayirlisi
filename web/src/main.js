@@ -101,6 +101,22 @@ function registerMesh(geometry, mesh = null) {
   const flameIndices = geometry.getAttribute('_flame_idx')?.array ?? []
   const parentA = geometry.getAttribute('_flame_pa')?.array ?? null  // alt bölünmüş mesh: ebeveyn numaraları
   const parentB = geometry.getAttribute('_flame_pb')?.array ?? null
+  // Örnek/şablon model doğrudan yüklendiyse (sunucu çapa döndürmediyse) çapaları mesh köşelerinden doldur
+  if (flameIndices.length && anchors.pronasale[0] === 0 && anchors.pronasale[1] === 0 && anchors.pronasale[2] === 0) {
+    for (const [name, targetIdx] of Object.entries(regions.anchors)) {
+      for (let i = 0; i < flameIndices.length; i++) {
+        if (flameIndices[i] === targetIdx) {
+          const vi = i * 3
+          anchors[name] = [basePositions[vi], basePositions[vi + 1], basePositions[vi + 2]]
+          break
+        }
+      }
+    }
+    if (anchors.pronasale[2] !== 0) {
+      faceCenter.set(...anchors.pronasale)
+      measure.setAnchors(anchors)
+    }
+  }
   const { meshTools, seams } = bindFlameTools(regions.tools, flameIndices, parentA, parentB)
   activeMesh = { geometry, basePositions, baseNormals, meshTools, seams, mesh }
   measure.setMesh(activeMesh)

@@ -191,11 +191,29 @@ def main():
         t = np.clip((26.0 - y_mm) / 42.0, 0.0, 1.0)
         return 12.0 + 12.0 * t + extra
 
-    # Anatomik orta hat referans köşeleri (çapa interpolasyonlarıyla)
+    # Anatomik orta hat ve bölge referans köşeleri (çapa interpolasyonlarıyla)
     mid_front = midline & (z > 45.0)
-    hump_upper = _nearest_on_mask(Vs_mm, 0.25 * anc["nasion"] + 0.75 * anc["rhinion"], mid_front, k=1)
-    supratip_pt = _nearest_on_mask(Vs_mm, 0.50 * anc["rhinion"] + 0.50 * anc["pronasale"], mid_front, k=1)
-    columella_pts = _nearest_on_mask(Vs_mm, 0.50 * anc["pronasale"] + 0.50 * anc["subnasale"], mid_front, k=2)
+    # 1-halka komşuluk (genişlik araçlarında orta hat komşusu 1.0 olup basamak yapmasın)
+    adj_tmp = [set() for _ in range(len(verts))]
+    for a, b, c in faces:
+        adj_tmp[a].update((b, c))
+        adj_tmp[b].update((a, c))
+        adj_tmp[c].update((a, b))
+    mid_ring1 = midline.copy()
+    for i in np.flatnonzero(midline):
+        for j in adj_tmp[i]:
+            mid_ring1[j] = True
+
+    # Burun sırtı kemeri: kemik-kıkırdak birleşimi (rhinion + hemen üstü) -> akıcı kemer eğrisi
+    dorsum_mid = mid_front & (y <= anc["rhinion"][1] + 4.2) & (y >= anc["rhinion"][1] - 0.5)
+    # Burun ucu kubbesi (lobule): tek köşe konisi yerine yuvarlak burun ucu kıkırdak kubbesi
+    tip_dome = (z > 72.8) & (y >= anc["pronasale"][1] - 3.5) & (y <= anc["pronasale"][1] + 1.5) & (x_abs < 4.8)
+    # Gerçek supratip kırılımı: burun ucunun hemen üstü (3526, y ≈ -6.3 mm)
+    supratip_pt = _nearest_on_mask(Vs_mm, 0.25 * anc["rhinion"] + 0.75 * anc["pronasale"], mid_front, k=1)
+    # Gerçek kolumella orta şeridi (burun delikleri arasındaki dar orta sütun)
+    columella_pts = _nearest_on_mask(Vs_mm, 0.45 * anc["pronasale"] + 0.55 * anc["subnasale"], mid_front, k=2)
+    # Burun kökü (radix): nasion + hemen üst/alt geçişi
+    radix_mid = mid_front & (y >= anc["nasion"][1] - 3.5) & (y <= anc["nasion"][1] + 3.2)
 
     def make_handle(indices, bilateral_mirror=False, exclude_midline=False):
         h = np.zeros(len(verts), dtype=bool)
@@ -210,140 +228,143 @@ def main():
 
     computed = {}
 
-    # 1. dorsum: kemik-kıkırdak birleşimi (rhinion + üst kemer) tepe, nasion & uçta yumuşak 0
+    # 1. dorsum: kemik-kıkırdak sırt kemeri (rhinion merkezli yumuşak sırt hattı), nasion & uçta pürüzsüz 0
     computed["dorsum"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
-            handle_mask=make_handle([anc_idx["rhinion"], int(hump_upper[0])]),
-            zero_mask=~((~back) & (~near_eye) & (y < 29.0) & (y > -14.5) & (x_abs < nose_half_width(y, 2.5)) & (z > 40.0)),
+            handle_mask=make_handle(np.flatnonzero(dorsum_mid)),
+            zero_mask=~((~back) & (~near_eye) & (y < 28.0) & (y > -13.5) & (x_abs < nose_half_width(y, 2.5)) & (z > 40.0)),
+            alpha_harm=0.010,
+        ),
+        mirror,
+    )
+
+    # 2. tip_projection: yuvarlak burun ucu kubbesi birlikte ileri/geri gider; üst kemik sırt sabit, alt sırt ve kolumella akıcı
+    computed["tip_projection"] = finalize_weights(
+        solve_bbw(
+            Q, L_norm,
+            handle_mask=make_handle(np.flatnonzero(tip_dome), bilateral_mirror=True),
+            zero_mask=~((~back) & (~near_eye) & (y < 18.0) & (y > -25.5) & (x_abs < nose_half_width(y, 2.5)) & (z > 42.0)),
             alpha_harm=0.008,
         ),
         mirror,
     )
 
-    # 2. tip_projection: uç tepe (1.0), tüm burun sırtı + kanatlar + kolumella doğal akışla eşlik eder
-    computed["tip_projection"] = finalize_weights(
-        solve_bbw(
-            Q, L_norm,
-            handle_mask=make_handle([anc_idx["pronasale"]]),
-            zero_mask=~((~back) & (~near_eye) & (y < 27.5) & (y > -25.0) & (x_abs < nose_half_width(y, 2.5)) & (z > 40.0)),
-            alpha_harm=0.004,
-        ),
-        mirror,
-    )
-
-    # 3. tip_rotation: uç kalkıklığı; alt-orta sırt, kanat kenarları ve kolumella pürüzsüz döner
+    # 3. tip_rotation: uç kalkıklığı; pivot alar_l (uç arkasında, aynı yükseklik -> kemik sırtı çökertmeden saf kalkıklık/düşüklük)
+    # Üst kemik sırt tamamen sabit kalır; alt sırt pürüzsüz sıfıra erir, kıkırdak uç kubbesi + kolumella döner.
     computed["tip_rotation"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
-            handle_mask=make_handle([anc_idx["pronasale"]]),
-            zero_mask=~((~back) & (~near_eye) & (y < 26.5) & (y > -25.0) & (x_abs < nose_half_width(y, 2.5)) & (z > 40.0)),
-            alpha_harm=0.004,
+            handle_mask=make_handle(np.flatnonzero(tip_dome), bilateral_mirror=True),
+            zero_mask=~((~back) & (~near_eye) & (y < 11.5) & (y > -26.0) & (x_abs < nose_half_width(y, 2.0)) & (z > 43.0)),
+            alpha_harm=0.008,
         ),
         mirror,
     )
 
-    # 4. tip_width: orta hat 0 sabit, çift taraflı lateral kubbeler 1.0 -> katlanmasız simetrik daraltma/genişletme
-    d_tw = np.sqrt((x_abs - 9.0) ** 2 + (y + 11.5) ** 2 + (z - 67.0) ** 2)
+    # 4. tip_width: orta hat 0 sabit, orta hat 1-halka komşusu yumuşak geçiş, gerçek burun ucu yan kubbeleri (domes) 1.0
+    tw_mask = (~mid_ring1) & (x_abs >= 5.5) & (x_abs <= 8.5) & (y >= -13.5) & (y <= -7.2) & (z >= 70.0)
+    tw_handles = np.flatnonzero(tw_mask)
     computed["tip_width"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
-            handle_mask=make_handle(np.argsort(d_tw)[:4], bilateral_mirror=True, exclude_midline=True),
-            zero_mask=~((~back) & (~near_eye) & (~midline) & (y < 12.0) & (y > -24.5) & (x_abs < 24.0) & (z > 43.0)),
+            handle_mask=make_handle(tw_handles, bilateral_mirror=True, exclude_midline=True),
+            zero_mask=~((~back) & (~near_eye) & (~midline) & (y < 5.0) & (y > -21.5) & (x_abs < 20.0) & (z > 51.0)),
             alpha_harm=0.015,
         ),
         mirror, midline, zero_midline=True,
     )
 
-    # 5. alar_base: orta hat 0 sabit, kanat tabanı (alar_l/r + alt kanat kökü) 1.0, yanağa yumuşak geçiş
-    d_ab = np.sqrt((x_abs - 17.0) ** 2 + (y + 16.5) ** 2 + (z - 51.0) ** 2)
+    # 5. alar_base: orta hat 0 sabit, kanat tabanı (alar_l/r + alt kanat kökü) 1.0, üst dudak ve orta sırt korunur
+    d_ab = np.sqrt((x_abs - 17.0) ** 2 + (y + 15.5) ** 2 + (z - 52.0) ** 2)
     ab_handles = np.concatenate([[anc_idx["alar_l"], anc_idx["alar_r"]], np.argsort(d_ab)[:2]])
     computed["alar_base"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
             handle_mask=make_handle(ab_handles, bilateral_mirror=True, exclude_midline=True),
-            zero_mask=~((~back) & (~near_eye) & (~midline) & (y < 8.0) & (y > -30.0) & (x_abs < 31.0) & (z > 37.0)),
-            alpha_harm=0.012,
+            zero_mask=~((~back) & (~near_eye) & (~midline) & (~lip) & (y < 4.0) & (y > -26.5) & (x_abs < 28.5) & (z > 38.0)),
+            alpha_harm=0.014,
         ),
         mirror, midline, zero_midline=True,
     )
 
-    # 6. dorsum_width: orta hat 0 sabit, çift taraflı burun sırtı yan duvarları 1.0
-    d_dw = np.sqrt((x_abs - 9.5) ** 2 + ((y - 7.0) * 0.6) ** 2 + ((z - 57.0) * 0.6) ** 2)
+    # 6. dorsum_width: orta hat 0 sabit, 1-halka geçişli burun sırtı estetik yan çizgileri (osteotomi hattı) 1.0
+    dw_mask = (~mid_ring1) & (x_abs >= 5.8) & (x_abs <= 8.5) & (y >= -1.0) & (y <= 15.5) & (z >= 56.5)
+    dw_handles = np.flatnonzero(dw_mask)
     computed["dorsum_width"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
-            handle_mask=make_handle(np.argsort(d_dw)[:4], bilateral_mirror=True, exclude_midline=True),
-            zero_mask=~((~back) & (~near_eye) & (~midline) & (y < 27.0) & (y > -15.0) & (x_abs < 24.0) & (z > 37.0)),
+            handle_mask=make_handle(dw_handles, bilateral_mirror=True, exclude_midline=True),
+            zero_mask=~((~back) & (~near_eye) & (~midline) & (y < 25.5) & (y > -12.0) & (x_abs < 22.0) & (z > 39.0)),
             alpha_harm=0.015,
         ),
         mirror, midline, zero_midline=True,
     )
 
-    # 7. radix: nasion tepe, gözler korunarak kaş arası ve üst burun sırtına yumuşak geçiş
+    # 7. radix: nasion + yakın kök bölgesi, gözler korunarak kaş arası ve üst burun sırtına yumuşak geçiş
     computed["radix"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
-            handle_mask=make_handle([anc_idx["nasion"]]),
-            zero_mask=~((~back) & (~near_eye) & (y < 45.0) & (y > 2.0) & (x_abs < 17.0) & (z > 37.0)),
-            alpha_harm=0.008,
+            handle_mask=make_handle(np.flatnonzero(radix_mid)),
+            zero_mask=~((~back) & (~near_eye) & (y < 44.0) & (y > 4.0) & (x_abs < 16.5) & (z > 37.0)),
+            alpha_harm=0.012,
         ),
         mirror,
     )
 
-    # 8. length: uç tepe, nasion ve subnasale'de pürüzsüz 0 (üst dudak hiç yırtılmaz)
+    # 8. length: doğal burun sırtı ekseni boyunca ([0, -0.8944, 0.4472]) uzatma/kısaltma -> sahte kemer veya çökme olmaz
     computed["length"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
-            handle_mask=make_handle([anc_idx["pronasale"]]),
-            zero_mask=~((~back) & (~near_eye) & (y < 27.5) & (y > -25.0) & (x_abs < nose_half_width(y, 2.5)) & (z > 40.0)),
-            alpha_harm=0.004,
+            handle_mask=make_handle(np.flatnonzero(tip_dome), bilateral_mirror=True),
+            zero_mask=~((~back) & (~near_eye) & (y < 27.5) & (y > -26.0) & (x_abs < nose_half_width(y, 2.5)) & (z > 40.0)),
+            alpha_harm=0.010,
         ),
         mirror,
     )
 
-    # 9. columella: orta kolumella tepe, üst dudak ve burun üstünde pürüzsüz 0; eksen [0, -1, 0] (+ aşağı, - yukarı)
+    # 9. columella: yalnız burun delikleri arasındaki orta kolumella sütunu (x < 10 mm); kanat kenarları ve uç sabit kalır
     computed["columella"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
             handle_mask=make_handle(columella_pts),
-            zero_mask=~((~back) & (~near_eye) & (~lip) & (y < -5.5) & (y > -26.5) & (x_abs < 18.0) & (z > 46.0)),
-            alpha_harm=0.008,
+            zero_mask=~((~back) & (~near_eye) & (~lip) & (y < -11.0) & (y > -26.5) & (x_abs < 10.0) & (z > 52.0)),
+            alpha_harm=0.015,
         ),
         mirror,
     )
 
-    # 10. alar_flare: orta hat 0 sabit, dış kanat bombesi 1.0
-    d_af = np.sqrt((x_abs - 15.5) ** 2 + (y + 13.0) ** 2 + (z - 57.5) ** 2)
+    # 10. alar_flare: orta hat 0 sabit, kanat dış yan bombesi (alar_base'ten daha üst ve önde) 1.0
+    d_af = np.sqrt((x_abs - 14.8) ** 2 + (y + 12.2) ** 2 + (z - 60.0) ** 2)
     computed["alar_flare"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
             handle_mask=make_handle(np.argsort(d_af)[:4], bilateral_mirror=True, exclude_midline=True),
-            zero_mask=~((~back) & (~near_eye) & (~midline) & (y < 6.0) & (y > -26.5) & (x_abs < 28.0) & (z > 40.0)),
-            alpha_harm=0.012,
+            zero_mask=~((~back) & (~near_eye) & (~midline) & (y < 3.0) & (y > -21.5) & (x_abs < 24.5) & (z > 45.0)),
+            alpha_harm=0.015,
         ),
         mirror, midline, zero_midline=True,
     )
 
-    # 11. deviation: burun piramidi (rhinion -> pronasale) yana kayarken nasion, yanak ve üst dudakta pürüzsüz 0
-    dev_mid = mid_front & (y <= anc["rhinion"][1] + 0.5) & (y >= anc["pronasale"][1] - 0.5)
+    # 11. deviation: burun piramidi sırt şeridi birlikte yana kayar (sırt bükülmez), nasion ve üst dudak sabit
+    dev_strip = (z > 61.5) & (y <= anc["rhinion"][1] + 1.0) & (y >= anc["pronasale"][1] - 1.0) & (x_abs < 4.5)
     computed["deviation"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
-            handle_mask=dev_mid,
-            zero_mask=~((~back) & (~near_eye) & (y < 27.5) & (y > -25.0) & (x_abs < nose_half_width(y, 4.0)) & (z > 39.0)),
-            alpha_harm=0.008,
+            handle_mask=make_handle(np.flatnonzero(dev_strip), bilateral_mirror=True),
+            zero_mask=~((~back) & (~near_eye) & (y < 27.5) & (y > -25.5) & (x_abs < nose_half_width(y, 4.0)) & (z > 39.0)),
+            alpha_harm=0.012,
         ),
         mirror,
     )
 
-    # 12. supratip: uç üstü noktası tepe, rhinion üstü ve uç altında pürüzsüz 0
+    # 12. supratip: gerçek uç üstü kırılımı (pronasale'in hemen üstü), yumuşak geçişle burun sırtı ve uç tepesine erir
     computed["supratip"] = finalize_weights(
         solve_bbw(
             Q, L_norm,
             handle_mask=make_handle(supratip_pt),
-            zero_mask=~((~back) & (~near_eye) & (y < 16.0) & (y > -12.0) & (x_abs < 19.0) & (z > 45.0)),
-            alpha_harm=0.008,
+            zero_mask=~((~back) & (~near_eye) & (y < 14.5) & (y > -13.5) & (x_abs < 18.0) & (z > 48.0)),
+            alpha_harm=0.012,
         ),
         mirror,
     )
@@ -360,20 +381,26 @@ def main():
         "dorsum":         (-4.0,  2.0),
         "tip_projection": (-3.5,  3.5),
         "tip_rotation":   (-10.0, 12.0),
-        "tip_width":      (-2.5,  1.5),
+        "tip_width":      (-2.5,  2.0),
         "alar_base":      (-3.5,  2.0),
-        "dorsum_width":   (-2.0,  2.0),
+        "dorsum_width":   (-2.5,  2.0),
         "radix":          (-2.5,  2.5),
         "length":         (-3.5,  3.5),
-        "columella":      (-2.5,  2.5),
+        "columella":      (-2.0,  2.0),
         "alar_flare":     (-2.5,  2.5),
         "deviation":      (-3.5,  3.5),
-        "supratip":       (0.0,   2.5),
+        "supratip":       (-1.5,  2.5),
     }
 
-    # columella ekseni: panel açıklaması ("+ aşağı, − yukarı") ile uyumlu
+    # Anatomik eksen ve pivot güncellemeleri
     if "columella" in data["tools"]:
         data["tools"]["columella"]["axis"] = [0, -1, 0]
+    if "length" in data["tools"]:
+        # Doğal burun sırtı ekseni: aşağı + hafif ileri (kısaltınca sahte kemer, uzatınca sırt çökmesi olmaz)
+        data["tools"]["length"]["axis"] = [0, -0.8944, 0.4472]
+    if "tip_rotation" in data["tools"]:
+        # Alar tabanı hizasında (burun ucunun arkasında) pivot: kemik sırtı çökertmeden saf uç kalkıklığı
+        data["tools"]["tip_rotation"]["pivot"] = "alar_l"
 
     for name, (idx, w) in computed.items():
         if name not in data["tools"]:
