@@ -164,15 +164,17 @@ def _viterbi_profile_contour(lab_grid, valid_row, skin_lab, bg_lab, half_w):
 def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors, max_err_by_cam=None):
     """Tam çözünürlüklü yan fotoğraflardan alın+üst dudak kilitli 1:1 Viterbi burun profili çıkarır.
 
-    Döner: (targets, sil_cams, tip_du_mm)
+    Döner: (targets, sil_cams, tip_du_mm, round_w)
       targets: [(cam_idx, edge_a_np, edge_b_np, vj_float, dir_sign, u_target_px), ...]
-      tip_du_mm: fotoğraftaki burun ucu çıkıklığı farkı (mm; - = yuvarlak/basık, + = uzun/sivri)
+      tip_du_mm: fotoğraftaki burun ucu çıkıklığı farkı (mm; - = kısa/basık, + = uzun/sivri)
+      round_w: 0..1 (0 = sivri/normal uç, 1 = yuvarlak/küt/basık uç)
     """
     if not images:
-        return [], set(), 0.0
+        return [], set(), 0.0, 0.0
     targets = []
     sil_cams = set()
     tip_du_samples = []
+    round_samples = []
 
     edges = _mesh_edges(faces)
     in_nose = np.zeros(len(V0), dtype=bool)
@@ -303,11 +305,11 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
 
         du_raw = offset_px - shift_line
         # Burun sırtı birebir korunur (sigma=2.2, *0.66).
-        # Uç tepesinde: fotoğraftaki uç şablondan kısaysa/basıksa (du < 0) içeri yuvarlanmaya
-        # tam izin verilir (*0.95); uzunsa/sivriyse (du >= 0) mevcut 0.80 ayarı korunur.
+        # Uç tepesinde: sigma=1.75; uç kısaysa/basıksa (du < 0) içeri tam yuvarlanmaya izin (*0.98),
+        # uzunsa/sivriyse (du >= 0) mevcut 0.80 ayarı korunur.
         du_bridge = gaussian_filter1d(du_raw, sigma=2.2, mode="nearest") * 0.66
-        du_tip_g = gaussian_filter1d(du_raw, sigma=2.25, mode="nearest")
-        du_tip = np.where(du_tip_g < 0.0, du_tip_g * 0.95, du_tip_g * 0.80)
+        du_tip_g = gaussian_filter1d(du_raw, sigma=1.75, mode="nearest")
+        du_tip = np.where(du_tip_g < 0.0, du_tip_g * 0.98, du_tip_g * 0.80)
         w_tip = np.clip((v_rows - (v_tip - 0.20 * h_nose)) / max(0.20 * h_nose, 1e-6), 0.0, 1.0)
         w_tip = w_tip * w_tip * (3.0 - 2.0 * w_tip)
         du_smooth = (1.0 - w_tip) * du_bridge + w_tip * du_tip
@@ -325,10 +327,39 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
         if len(use_rows) < 9:
             continue
 
-        # Fotoğraftaki burun ucunun şablona göre basık/yuvarlak (-) veya sivri/uzun (+) oluşunu ölç (mm)
+        # 1) Burun ucu çıkıklık farkı (mm)
         tip_meas = use_rows[v_rows[use_rows] >= v_tip - 0.18 * h_nose]
-        if len(tip_meas):
-            tip_du_samples.append(float(np.median(du_raw[tip_meas])) * 1000.0 / max(s, 1e-6))
+        cur_tip_du = float(np.median(du_raw[tip_meas])) * 1000.0 / max(s, 1e-6) if len(tip_meas) else 0.0
+        tip_du_samples.append(cur_tip_du)
+
+        # 2) Fotoğrafın kendi burun ucu kütleşme/yuvarlaklık ölçümü (uzunluk aynı olsa bile çalışır!):
+        # Uç tepesinden 4.5 mm yukarı ve 3.5 mm aşağıda profilin geriye düşüşünü şablonla kıyasla.
+        r_curv = 0.0
+        tip_win = (
+            valid_row
+            & (v_rows >= v_tip - 0.40 * h_nose)
+            & (v_rows <= v_sub)
+            & np.isfinite(u_mesh)
+        )
+        if tip_win.sum() >= 6:
+            tw_v = v_rows[tip_win]
+            u_p_curve = dir_sign * (u_mesh[tip_win] + dir_sign * gaussian_filter1d(du_raw, sigma=1.2, mode="nearest")[tip_win])
+            u_m_curve = dir_sign * u_mesh[tip_win]
+            jp = int(np.argmax(u_p_curve))
+            jm = int(np.argmax(u_m_curve))
+            vp, vm = float(tw_v[jp]), float(tw_v[jm])
+            d_up, d_dn = 0.0045 * s, 0.0035 * s
+            if vp - d_up >= tw_v[0] and vp + d_dn <= tw_v[-1] and vm - d_up >= tw_v[0] and vm + d_dn <= tw_v[-1]:
+                sp_drop = 0.5 * ((u_p_curve[jp] - float(np.interp(vp - d_up, tw_v, u_p_curve)))
+                                 + (u_p_curve[jp] - float(np.interp(vp + d_dn, tw_v, u_p_curve))))
+                sm_drop = 0.5 * ((u_m_curve[jm] - float(np.interp(vm - d_up, tw_v, u_m_curve)))
+                                 + (u_m_curve[jm] - float(np.interp(vm + d_dn, tw_v, u_m_curve))))
+                if sm_drop > 1.5:
+                    blunt_ratio = sp_drop / sm_drop
+                    # blunt_ratio < 0.88 -> fotoğraftaki uç şablondan belirgin daha yuvarlak/küt/basık
+                    r_curv = float(np.clip((0.88 - blunt_ratio) / 0.32, 0.0, 1.0))
+        r_du = float(np.clip((-cur_tip_du - 0.20) / 2.0, 0.0, 1.0))
+        round_samples.append(max(r_curv, r_du))
 
         sil_cams.add(k)
         for j in use_rows:
@@ -340,7 +371,8 @@ def _extract_nose_silhouette_targets(V0, faces, idx_nose, cams, images, anchors,
                 targets.append((k, e_sub[:, 0], e_sub[:, 1], vj, dir_sign, u_tgt))
 
     tip_du_mm = float(np.mean(tip_du_samples)) if tip_du_samples else 0.0
-    return targets, sil_cams, tip_du_mm
+    round_w = float(np.mean(round_samples)) if round_samples else 0.0
+    return targets, sil_cams, tip_du_mm, round_w
 
 
 def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
@@ -396,9 +428,10 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
     sil_cams = set()
     n_sil_pts = 0
     tip_du_mm = 0.0
+    round_w = 0.0
     src_imgs = images if images is not None else getattr(result, "images", None)
     if src_imgs and lam_sil > 0:
-        raw_sil, sil_cams, tip_du_mm = _extract_nose_silhouette_targets(
+        raw_sil, sil_cams, tip_du_mm, round_w = _extract_nose_silhouette_targets(
             V0, fitter.flame.faces, idx, result.cams, src_imgs, anchors, max_err_by_cam=init_nose_err
         )
         n_sil_pts = len(raw_sil)
@@ -449,17 +482,24 @@ def refine_nose(fitter, result, obs, steps=260, lam_l=LAMBDA_L, lam_d=LAMBDA_D,
     sym_a_t = torch.as_tensor(sym_ok, dtype=torch.int64, device=dev)
     sym_b_t = torch.as_tensor(sym_nn[sym_ok], dtype=torch.int64, device=dev)
 
-    # Fotoğraftaki burun ucu şablondan basık/yuvarlaksa (tip_du_mm < -0.3 mm),
-    # yalnız burun ucu kubbesinde FLAME'in sivri uç eğrilik hafızasını (LV0) yumuşakça serbest bırak;
-    # sivri/uzun burunlarda round_w = 0 olduğu için sivri uçlara sıfır etki eder.
-    round_w = float(np.clip((-tip_du_mm - 0.3) / 2.2, 0.0, 1.0)) if n_sil_pts >= 9 else 0.0
+    # Fotoğraftaki burun ucu şablondan daha yuvarlak/küt/basık ölçüldüyse (round_w > 0):
+    # 1) Yalnız burun ucu kubbesinde FLAME'in sivri uç eğrilik hafızasını (LV0) %82'ye kadar gevşet,
+    # 2) Uç tepesini sivri tutmaya çalışan MediaPipe yan uç noktalarını yumuşat,
+    # 3) Sivri/normal burunlarda round_w = 0 olduğu için sivri buruna SIFIR etki eder!
+    if n_sil_pts < 9:
+        round_w = 0.0
     if round_w > 0.0:
         ring_idx_np = np.where(ring)[0]
         p_tip_3d = V0[anchors["pronasale"]]
         d_tip_3d = np.linalg.norm(V0[ring_idx_np] - p_tip_3d[None, :], axis=1)
-        tip_zone = np.exp(-0.5 * (d_tip_3d / 0.009) ** 2).astype(np.float32)
-        curv_scale = torch.as_tensor(1.0 - 0.55 * round_w * tip_zone, device=dev)[:, None]
+        tip_zone = np.exp(-0.5 * (d_tip_3d / 0.011) ** 2).astype(np.float32)
+        curv_scale = torch.as_tensor(1.0 - 0.82 * round_w * tip_zone, device=dev)[:, None]
         LV0_target = LV0 * curv_scale
+        # Yuvarlak/basık uçta ön+yan uç noktaları sivri şablona çekmesin; uç hafifçe yuvarlansın
+        tip_mp_only = torch.as_tensor([int(m_id) in {4, 1, 45, 275} for m_id in emb.mp_idx], device=dev)
+        for k, y_abs in enumerate(yaws_abs):
+            if y_abs >= 20.0:
+                lm_w[k, tip_mp_only] = float(max(0.06, 0.22 * (1.0 - 0.75 * round_w)))
     else:
         LV0_target = LV0
 
